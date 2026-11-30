@@ -27,6 +27,7 @@ exclude = [
     ".env*",
     # repository files for reso-ingest, CI and agents, not part of the library
     ".cargo/",
+    ".claude/",
     ".dockerignore",
     "AGENTS.md",
     "CLAUDE.md",
