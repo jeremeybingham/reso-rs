@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `reso-ingest query`, `count` and `get`: read-only reads with a server's configured credentials, limits and filters,
+  for scripts and agents; `query` prints NDJSON up to `--max-rows` (default 100); `query` and `get` log to the access
+  log unless `--no-audit` (#188).
+- `reso-ingest status --json` and `history --json` (#188).
+- `reso-ingest discover --resource R --fields`: one resource's fields and the enum types they use (#188).
+
+### Changed
+
+- `reso-ingest`: `AccessEntry` has a new field `query` (the request of a `query` or `get` line; absent from other
+  lines). Code that builds an `AccessEntry` with a struct literal sets it to `None` (#188).
+
 ## [0.4.0] - 2026-11-26
 
 Both crates are released together and share version numbers from now on. `reso-ingest` is

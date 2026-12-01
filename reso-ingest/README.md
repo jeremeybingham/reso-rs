@@ -24,11 +24,15 @@ reso-ingest sync --config servers.toml --server mls-one --resource Property --ba
 reso-ingest media --config servers.toml --out data/ --limit 1000
 reso-ingest discover --config servers.toml --server mls-one
 reso-ingest discover --config draft.toml --starter                     # onboarding
-reso-ingest status --out data/
+reso-ingest discover --config servers.toml --server mls-one --resource Property --fields
+reso-ingest status --out data/ [--json]
+reso-ingest query --config servers.toml --server mls-one --resource Property --filter "City eq 'Austin'" --max-rows 20
+reso-ingest count --config servers.toml --server mls-one --resource Property --filter "StandardStatus eq 'Active'"
+reso-ingest get --config servers.toml --server mls-one --resource Property --key 3yd-A-12345
 reso-ingest serve --config servers.d/ --out data/ --listen 0.0.0.0:9090 --reload-every 1m
 reso-ingest reset --server mls-one --resource Member --out data/
 reso-ingest replay --server mls-one --resource Property --after 2026-11-01T00:00:00Z --out data/
-reso-ingest history --out data/ --server mls-one --limit 5
+reso-ingest history --out data/ --server mls-one --limit 5 [--json]
 reso-ingest purge --server mls-one --out data/                          # dry run
 reso-ingest purge --server mls-one --out data/ --execute --by "J. Smith"
 ```
@@ -48,9 +52,11 @@ From a clone, `cargo run -p reso-ingest -- <command>` runs the same commands (ad
 - **`media`** downloads the files that the top-level `Media` records from `sync` point at (see
   [Media files](#media-files)).
 - **`discover`** prints each server's `$metadata` model as JSON: resources, keys, properties, enums. With `--starter`
-  it onboards a server instead (see [Operating many feeds](#operating-many-feeds)).
+  it onboards a server instead (see [Operating many feeds](#operating-many-feeds)). `--fields` (with `--resource`)
+  keeps only those resources and the enum types their properties use, since a vendor's full model is large.
 - **`sync --metrics-file PATH`** also writes the run's metrics (see Metrics below).
-- **`status`** shows the saved checkpoints and the last run's manifest.
+- **`status`** shows the saved checkpoints and the last run's manifest; `--json` prints the same as one JSON document.
+- **`query`**, **`count`** and **`get`** read from a server without syncing (see [Ad-hoc reads](#ad-hoc-reads)).
 - **`serve`** runs as a daemon: each resource syncs on its own interval, and health, metrics and status endpoints answer
   over HTTP (see [Daemon mode](#daemon-mode-serve)).
 - **`reset`**, **`replay`** and **`history`** clear or move back one feed's checkpoint and list past runs (see
@@ -61,6 +67,28 @@ From a clone, `cargo run -p reso-ingest -- <command>` runs the same commands (ad
 Progress lines (`##progress step=N/T label=server/resource`) go to stderr and the summary to stdout. Exit code `0` on
 success, `1` if a server or resource failed (the summary names it), `2` for bad usage or configuration, `3` when a shutdown request ended a `sync` early (see Shutdown). `--help` on
 any command lists every option.
+
+## Ad-hoc reads
+
+`query`, `count` and `get` answer a question about one server with its configured `[server.auth]`, rate limits and
+network options, for scripts and agents (#188). They are read only: no data files, checkpoints or manifests, no lease.
+
+- `query --server S --resource R [--filter F] [--select A,B] [--orderby "A desc"] [--expand E] [--top N]` prints the
+  records as NDJSON, one per line. The server's configured filters (`filter`, `[server.resources.R] filter`) are
+  joined to `--filter` with `and`. It follows `@odata.nextLink` up to `--max-rows` (default 100): it asks for one row
+  more than that, and when more records match it prints the first `--max-rows` and says so on stderr.
+- `count --server S --resource R [--filter F]` prints the server's count (`$count=true&$top=0`, with the configured
+  filters). Needs a server that supports `$count`.
+- `get --server S --resource R --key K [--select] [--expand]` prints one record (`R('K')`) as JSON; exit code `1` when
+  the server has none. Key access takes no `$filter`, so the configured filters do not apply.
+- A resource the server's `include`/`exclude` leaves out is refused (exit `2`).
+- `query` and `get` add a line to the access log in `--out` (default `reso-out`), as a sync does, with the request in
+  `query` and a run id starting `query-` or `get-`; `--no-audit` leaves it out. `count` reads no records and logs
+  nothing. When the log cannot be written, nothing is printed and the exit code is `1`.
+- Records are parsed and printed again, so members come out in name order and numbers in their shortest form; `sync`
+  keeps the server's text.
+
+Unconfirmed against a real server (#32): tested against mock servers only.
 
 ## Logs
 
@@ -303,7 +331,8 @@ In `--out` (default `reso-out`):
   numbers.)
 - `manifest.<run>.json`: counts, files, checkpoints and errors for the run.
 - `audit/access.ndjson`: the access log (#93), one line per resource pull, appended at the end of each resource step of
-  `sync` and of each `serve` feed sync, also when the pull failed:
+  `sync` and of each `serve` feed sync, also when the pull failed (and one per `query` or `get`, see
+  [Ad-hoc reads](#ad-hoc-reads)):
 
   ```json
   {"at":"2026-11-25T12:00:00Z","run_id":"...","server":"mls-one","resource":"Property","credential":"env:MLS_ONE_TOKEN","window_start":"2026-11-24T00:00:00Z","window_end":"2026-11-25T11:59:58Z","records":120,"deletes":2,"bytes_received":815302,"bytes_written":402113,"status":"ok","error":null}
@@ -578,10 +607,12 @@ options, not `--config`.
   records); with no checkpoint it sets where the first sync starts.
 - To pull a closed window again without touching the checkpoint, use `sync --backfill --from --to` (see
   [Backfill](#backfill)).
-- `history [--server S] [--resource R] [--limit N]` lists past runs from their manifests, newest first (default 10
+- `history [--server S] [--resource R] [--limit N] [--json]` lists past runs from their manifests, newest first (default 10
   runs), one line per feed: records, deletes and `ok`, `interrupted` or `FAILED: error`, plus failed servers. With a
   bucket it reads the manifests in `<prefix>/data/`. `serve` keeps a manifest only for syncs that wrote or failed
-  something, so quiet polls are not listed.
+  something, so quiet polls are not listed. `--json` prints one JSON object per run instead (`run_id`, `manifest`,
+  `started_at`, `finished_at` and `feeds`, each with `server`, `resource`, `records`, `deletes`, `backfill`, `status`
+  and `error`; a failed server has `resource` null).
 
 **Onboarding a server.** Write a draft with the new server's `name`, `base_url` and `[server.auth]` (and `filter` or
 `dataset_id` if the vendor needs them), export its secrets, and run `discover --config draft.toml --starter`. It reads

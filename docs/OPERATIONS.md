@@ -65,6 +65,9 @@ reso-ingest status --out /data              # checkpoints and the last run
 reso-ingest history --out /data --server S  # recent runs of one server
 ```
 
+Both take `--json` for scripts. To check what the server itself returns, `reso-ingest count` and `reso-ingest query`
+(read only; `query` adds a line to the access log) use the feed's configured credentials and filters.
+
 and, for `serve`, `curl http://HOST:9090/status` (or, with `serve --ui`, open `http://HOST:9090/` in a browser: failing
 feeds are highlighted and each feed's page shows its last error and recent runs). Logs are on stderr; `--log-format json` adds `run_id`, `server` and
 `resource` to every line.

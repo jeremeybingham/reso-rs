@@ -6,7 +6,9 @@
 //! `reso-ingest` rewrites or truncates it.
 //!
 //! The credential id names where the secret is read from (`env:VAR` or `file:/path`), never the
-//! secret. With a [`FileSink`] (a bucket, where objects cannot be appended to), the lines a run
+//! secret. `query` and `get` add a line too, with the request in `query` and a run id starting
+//! `query-` or `get-` (#188).
+//! With a [`FileSink`] (a bucket, where objects cannot be appended to), the lines a run
 //! wrote are also delivered as one file per run, `access.<run id>.ndjson`, next to its manifest.
 
 use std::fs::{self, OpenOptions};
@@ -61,6 +63,10 @@ pub struct AccessEntry {
     /// Set on the line a purge writes (status `purged` or `failed`); absent on pull lines
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purge: Option<PurgeNote>,
+    /// The OData request of an ad-hoc `query` or `get` (e.g. `Property?$filter=...&$top=101`);
+    /// absent on sync and purge lines (#188)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
 }
 
 /// What a purge removed, on its access-log line (the full list is in the purge record)
@@ -118,6 +124,7 @@ impl AccessEntry {
             status: status.to_owned(),
             error: entry.error.clone(),
             purge: None,
+            query: None,
         }
     }
 }

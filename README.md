@@ -238,7 +238,8 @@ reso-ingest sync --config servers.toml --media        # same, downloading each p
 reso-ingest media --config servers.toml --out data/   # download new and changed Media files
 reso-ingest serve --config servers.toml --listen 127.0.0.1:9090 --ui   # daemon: per-resource intervals, /healthz /readyz /metrics /status, status pages on /
 reso-ingest discover --config servers.toml            # each server's $metadata model as JSON
-reso-ingest status --out data/                        # checkpoints and the last run
+reso-ingest status --out data/                        # checkpoints and the last run (--json for scripts)
+reso-ingest query --config servers.toml --server mls-one --resource Property --filter "City eq 'Austin'"   # ad-hoc read, NDJSON
 reso-ingest purge --server mls-one --out data/        # what deleting one source would remove (dry run)
 ```
 
