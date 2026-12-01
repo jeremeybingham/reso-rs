@@ -1,4 +1,4 @@
-//! The `reso-ingest` command line: `sync`, `media`, `discover` and `status`
+//! The `reso-ingest` command line: `sync`, `serve`, `media`, `discover`, `status`, the admin commands and the read-only `query`, `count`, `get`
 //!
 //! [`run`] takes the arguments and two writers (stdout and stderr in the binary) and returns the exit
 //! code, so tests drive it in-process. Exit codes: `0` success, `1` a server or resource failed,
@@ -43,6 +43,8 @@ use crate::serve::{Daemon, ServeOptions};
 use crate::shutdown::Shutdown;
 use crate::state::{FileStateStore, StateStore};
 use crate::webhook::{post_summary, run_summary};
+
+mod read;
 
 const TIMESTAMP_FIELD: &str = "ModificationTimestamp";
 const DEFAULT_OUT: &str = "reso-out";
@@ -258,6 +260,93 @@ enum Command {
         /// (one record and its count) and print a starter configuration block in TOML
         #[arg(long)]
         starter: bool,
+        /// Print only the --resource's fields, their lookups and the enum types they use
+        ///
+        /// A vendor's full model is large; this is the part needed to write a query.
+        #[arg(long, requires = "resources", conflicts_with = "starter")]
+        fields: bool,
+    },
+    /// Run one OData query against a configured server and print the records as NDJSON (read only)
+    ///
+    /// Uses the server's [server.auth], rate limits and network options; its configured filters
+    /// are joined to --filter with `and`. Follows @odata.nextLink up to --max-rows and says on
+    /// stderr when more records match. Writes no data files, checkpoints or manifests and takes no
+    /// lease; adds a line to the access log in --out unless --no-audit. Exit code 1 when the
+    /// request fails.
+    Query {
+        /// Server configuration: a TOML file, or a directory of them (see reso-ingest/servers.example.toml)
+        #[arg(long)]
+        config: PathBuf,
+        /// The server's name in the configuration
+        #[arg(long)]
+        server: String,
+        /// The resource (`Property`, `Member`, ...)
+        #[arg(long)]
+        resource: String,
+        /// OData $filter, e.g. "City eq 'Austin' and ListPrice gt 500000"
+        #[arg(long)]
+        filter: Option<String>,
+        /// OData $select: comma-separated fields
+        #[arg(long)]
+        select: Option<String>,
+        /// OData $orderby: "Field", "Field desc", or "A desc,B asc"
+        #[arg(long)]
+        orderby: Option<String>,
+        /// OData $expand, e.g. "Media" or "Media($select=MediaURL)" (server-dependent)
+        #[arg(long)]
+        expand: Option<String>,
+        /// OData $top: most records to return (no more than --max-rows)
+        #[arg(long)]
+        top: Option<u32>,
+        /// Most records to print; next links are followed only up to this many
+        #[arg(long, default_value_t = read::DEFAULT_MAX_ROWS, value_parser = clap::value_parser!(u32).range(1..))]
+        max_rows: u32,
+        #[command(flatten)]
+        audit: read::AuditArgs,
+    },
+    /// Print the number of records of a resource that match (OData $count; read only)
+    ///
+    /// Applies the server's configured filters and --filter. Needs a server that supports
+    /// `$count=true`. Adds nothing to the access log (no records are read).
+    Count {
+        /// Server configuration: a TOML file, or a directory of them (see reso-ingest/servers.example.toml)
+        #[arg(long)]
+        config: PathBuf,
+        /// The server's name in the configuration
+        #[arg(long)]
+        server: String,
+        /// The resource (`Property`, `Member`, ...)
+        #[arg(long)]
+        resource: String,
+        /// OData $filter
+        #[arg(long)]
+        filter: Option<String>,
+    },
+    /// Print one record by its key as JSON (read only); exit code 1 when not found
+    ///
+    /// Key access takes no $filter, so the server's configured filters do not apply. Adds a line
+    /// to the access log in --out unless --no-audit.
+    Get {
+        /// Server configuration: a TOML file, or a directory of them (see reso-ingest/servers.example.toml)
+        #[arg(long)]
+        config: PathBuf,
+        /// The server's name in the configuration
+        #[arg(long)]
+        server: String,
+        /// The resource (`Property`, `Member`, ...)
+        #[arg(long)]
+        resource: String,
+        /// The record's key value, e.g. a ListingKey
+        #[arg(long)]
+        key: String,
+        /// OData $select: comma-separated fields
+        #[arg(long)]
+        select: Option<String>,
+        /// OData $expand (server-dependent)
+        #[arg(long)]
+        expand: Option<String>,
+        #[command(flatten)]
+        audit: read::AuditArgs,
     },
     /// Delete one server's data files, media files and state when its licence ends
     ///
@@ -349,6 +438,9 @@ enum Command {
         /// How many runs to show (of those that match)
         #[arg(long, default_value_t = 10)]
         limit: usize,
+        /// One JSON object per run (NDJSON), newest first, instead of text
+        #[arg(long)]
+        json: bool,
         /// Directory holding the manifests
         #[arg(long, default_value = DEFAULT_OUT)]
         out: PathBuf,
@@ -360,6 +452,9 @@ enum Command {
     },
     /// Show the saved checkpoints and the last run's manifest
     Status {
+        /// Print one JSON document instead of text
+        #[arg(long)]
+        json: bool,
         /// Directory holding the manifests
         #[arg(long, default_value = DEFAULT_OUT)]
         out: PathBuf,
@@ -792,6 +887,7 @@ async fn execute(cli: Cli, out: &mut dyn Write, err: &mut dyn Write, shutdown: S
             servers,
             resources,
             starter,
+            fields,
         } => {
             let args = Args {
                 config,
@@ -802,8 +898,87 @@ async fn execute(cli: Cli, out: &mut dyn Write, err: &mut dyn Write, shutdown: S
             if starter {
                 onboard(args, out, err).await
             } else {
-                discover(args, out, err).await
+                discover(args, fields, out, err).await
             }
+        }
+        Command::Query {
+            config,
+            server,
+            resource,
+            filter,
+            select,
+            orderby,
+            expand,
+            top,
+            max_rows,
+            audit,
+        } => {
+            let options = read::QueryOptions {
+                filter,
+                select,
+                orderby,
+                expand,
+                top,
+            };
+            read::query(
+                read::Target {
+                    config,
+                    server,
+                    resource,
+                },
+                options,
+                max_rows,
+                audit,
+                out,
+                err,
+            )
+            .await
+        }
+        Command::Count {
+            config,
+            server,
+            resource,
+            filter,
+        } => {
+            read::count(
+                read::Target {
+                    config,
+                    server,
+                    resource,
+                },
+                filter,
+                out,
+                err,
+            )
+            .await
+        }
+        Command::Get {
+            config,
+            server,
+            resource,
+            key,
+            select,
+            expand,
+            audit,
+        } => {
+            let options = read::QueryOptions {
+                select,
+                expand,
+                ..read::QueryOptions::default()
+            };
+            read::get(
+                read::Target {
+                    config,
+                    server,
+                    resource,
+                },
+                &key,
+                options,
+                audit,
+                out,
+                err,
+            )
+            .await
         }
         Command::Purge {
             server,
@@ -860,6 +1035,7 @@ async fn execute(cli: Cli, out: &mut dyn Write, err: &mut dyn Write, shutdown: S
             server,
             resource,
             limit,
+            json,
             out: out_dir,
             state: _,
             storage,
@@ -874,11 +1050,13 @@ async fn execute(cli: Cli, out: &mut dyn Write, err: &mut dyn Write, shutdown: S
                 server.as_deref(),
                 resource.as_deref(),
                 limit,
+                json,
                 out,
                 err,
             )
         }
         Command::Status {
+            json,
             out: out_dir,
             state,
             storage,
@@ -889,7 +1067,7 @@ async fn execute(cli: Cli, out: &mut dyn Write, err: &mut dyn Write, shutdown: S
                 storage,
                 ..Args::default()
             };
-            status(args, out, err).await
+            status(args, json, out, err).await
         }
     }
 }
@@ -2257,7 +2435,7 @@ fn media_line(r: &MediaReport) -> String {
 
 // ---------------------------------------------------------------- discover
 
-async fn discover(args: Args, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+async fn discover(args: Args, fields: bool, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let (config, servers) = match load_servers(&args, err) {
         Ok(v) => v,
         Err(code) => return code,
@@ -2275,7 +2453,7 @@ async fn discover(args: Args, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             if let Some(name) = missing.first() {
                 return Err(format!("resource `{name}` not available on this server"));
             }
-            Ok::<Value, String>(describe(&metadata, &resources))
+            Ok::<Value, String>(describe(&metadata, &resources, fields))
         }
     })
     .await;
@@ -2427,7 +2605,20 @@ fn starter_block(server: &ServerConfig, probes: &[Probe]) -> String {
     text
 }
 
-fn describe(metadata: &Metadata, resources: &[String]) -> Value {
+/// The model of `resources` as JSON; with `used_enums_only`, only the enum types their properties
+/// use (`discover --fields`)
+fn describe(metadata: &Metadata, resources: &[String], used_enums_only: bool) -> Value {
+    let used: BTreeSet<&str> = resources
+        .iter()
+        .filter_map(|name| metadata.resource(name))
+        .flat_map(|t| t.properties.iter())
+        .map(|p| {
+            let t = p.type_name.as_str();
+            t.strip_prefix("Collection(")
+                .and_then(|t| t.strip_suffix(')'))
+                .unwrap_or(t)
+        })
+        .collect();
     let resources: Vec<Value> = resources
         .iter()
         .map(|name| {
@@ -2461,6 +2652,11 @@ fn describe(metadata: &Metadata, resources: &[String]) -> Value {
     let enums: Vec<Value> = metadata
         .enum_types
         .iter()
+        .filter(|e| {
+            !used_enums_only
+                || used.contains(format!("{}.{}", e.namespace, e.name).as_str())
+                || used.contains(e.name.as_str())
+        })
         .map(|e| {
             json!({
                 "name": e.name,
@@ -2611,7 +2807,7 @@ fn print_plan(out: &mut dyn Write, plan: &crate::purge::PurgePlan) {
     );
 }
 
-async fn status(args: Args, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+async fn status(args: Args, json: bool, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let state = match args.state_store() {
         Ok(v) => v,
         Err(e) => return usage_error(err, &e),
@@ -2643,6 +2839,34 @@ async fn status(args: Args, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             return 1;
         }
     };
+    if json {
+        let last_run = match last_run {
+            Ok(Some((path, value))) => last_run_json(&path, &value),
+            Ok(None) => Value::Null,
+            Err(message) => {
+                let _ = writeln!(err, "error: {message}");
+                return 1;
+            }
+        };
+        let doc = json!({
+            "checkpoint_location": location,
+            "checkpoints": checkpoints.iter().map(|c| json!({
+                "server": c.server,
+                "resource": c.resource,
+                "timestamp": c.timestamp,
+                "key": c.key,
+                "updated_at": c.updated_at,
+            })).collect::<Vec<_>>(),
+            "manifest_dir": args.out().display().to_string(),
+            "last_run": last_run,
+        });
+        let _ = writeln!(
+            out,
+            "{}",
+            serde_json::to_string_pretty(&doc).unwrap_or_default()
+        );
+        return 0;
+    }
     let _ = writeln!(out, "checkpoints in {location}:");
     if checkpoints.is_empty() {
         let _ = writeln!(out, "  none");
@@ -2706,6 +2930,20 @@ async fn status(args: Args, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         }
     }
     0
+}
+
+/// `status --json`'s `last_run`: the facts the text shows, from the manifest at `path`
+fn last_run_json(path: &str, manifest: &Value) -> Value {
+    let feeds = history_feeds(manifest, None, None);
+    let failures = feeds.iter().filter(|f| f["status"] == "failed").count();
+    json!({
+        "manifest": path,
+        "run_id": manifest.get("run_id"),
+        "started_at": manifest.get("started_at"),
+        "finished_at": manifest.get("finished_at"),
+        "failures": failures,
+        "feeds": feeds,
+    })
 }
 
 // ---------------------------------------------------------------- reset, replay, history
@@ -2825,6 +3063,7 @@ fn history(
     server: Option<&str>,
     resource: Option<&str>,
     limit: usize,
+    json: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
@@ -2844,8 +3083,8 @@ fn history(
         if shown == limit {
             break;
         }
-        let lines = history_lines(manifest, server, resource);
-        if lines.is_empty() {
+        let feeds = history_feeds(manifest, server, resource);
+        if feeds.is_empty() {
             continue;
         }
         shown += 1;
@@ -2853,6 +3092,17 @@ fn history(
             .get("run_id")
             .and_then(Value::as_str)
             .unwrap_or(name);
+        if json {
+            let line = json!({
+                "run_id": run,
+                "manifest": name,
+                "started_at": manifest.get("started_at"),
+                "finished_at": manifest.get("finished_at"),
+                "feeds": feeds,
+            });
+            let _ = writeln!(out, "{line}");
+            continue;
+        }
         let started = manifest
             .get("started_at")
             .and_then(Value::as_str)
@@ -2862,25 +3112,27 @@ fn history(
             None => "not finished".to_string(),
         };
         let _ = writeln!(out, "{run}: started {started}, {finished}");
-        for line in lines {
-            let _ = writeln!(out, "  {line}");
+        for feed in &feeds {
+            let _ = writeln!(out, "  {}", feed_line(feed));
         }
     }
-    if shown == 0 {
+    if shown == 0 && !json {
         let _ = writeln!(out, "no runs found");
     }
     0
 }
 
-/// One line per feed (and per failed server) of `manifest` that matches the filters
-fn history_lines(manifest: &Value, server: Option<&str>, resource: Option<&str>) -> Vec<String> {
+/// One object per feed (and per failed server) of `manifest` that matches the filters: `server`,
+/// `resource` (null for a server failure), `records`, `deletes`, `backfill`, `status` (`ok`,
+/// `interrupted`, `failed`) and `error`
+fn history_feeds(manifest: &Value, server: Option<&str>, resource: Option<&str>) -> Vec<Value> {
     let text = |v: &Value, field: &str| {
         v.get(field)
             .and_then(Value::as_str)
             .unwrap_or("?")
             .to_string()
     };
-    let mut lines = Vec::new();
+    let mut feeds = Vec::new();
     for r in manifest
         .get("resources")
         .and_then(Value::as_array)
@@ -2891,24 +3143,22 @@ fn history_lines(manifest: &Value, server: Option<&str>, resource: Option<&str>)
         if server.is_some_and(|f| f != s) || resource.is_some_and(|f| f != res) {
             continue;
         }
-        let outcome = match r.get("error").and_then(Value::as_str) {
-            Some(e) => format!("FAILED: {e}"),
-            None if r.get("interrupted").and_then(Value::as_bool) == Some(true) => {
-                "interrupted".to_string()
-            }
-            None => "ok".to_string(),
+        let error = r.get("error").and_then(Value::as_str);
+        let status = match error {
+            Some(_) => "failed",
+            None if r.get("interrupted").and_then(Value::as_bool) == Some(true) => "interrupted",
+            None => "ok",
         };
         let count = |field: &str| r.get(field).and_then(Value::as_u64).unwrap_or(0);
-        let backfill = if r.get("backfill").is_some_and(|b| !b.is_null()) {
-            " (backfill)"
-        } else {
-            ""
-        };
-        lines.push(format!(
-            "{s}/{res}{backfill}: {} records, {} deletes, {outcome}",
-            count("records"),
-            count("deletes")
-        ));
+        feeds.push(json!({
+            "server": s,
+            "resource": res,
+            "records": count("records"),
+            "deletes": count("deletes"),
+            "backfill": r.get("backfill").is_some_and(|b| !b.is_null()),
+            "status": status,
+            "error": error,
+        }));
     }
     if resource.is_none() {
         for f in manifest
@@ -2921,10 +3171,41 @@ fn history_lines(manifest: &Value, server: Option<&str>, resource: Option<&str>)
             if server.is_some_and(|filter| filter != s) {
                 continue;
             }
-            lines.push(format!("{s}: FAILED: {}", text(f, "error")));
+            feeds.push(json!({
+                "server": s,
+                "resource": null,
+                "records": 0,
+                "deletes": 0,
+                "backfill": false,
+                "status": "failed",
+                "error": text(f, "error"),
+            }));
         }
     }
-    lines
+    feeds
+}
+
+/// The text line of one [`history_feeds`] entry
+fn feed_line(feed: &Value) -> String {
+    let s = feed["server"].as_str().unwrap_or("?");
+    let error = feed["error"].as_str().unwrap_or("?");
+    let Some(res) = feed["resource"].as_str() else {
+        return format!("{s}: FAILED: {error}");
+    };
+    let outcome = match feed["status"].as_str() {
+        Some("failed") => format!("FAILED: {error}"),
+        Some(other) => other.to_string(),
+        None => "?".to_string(),
+    };
+    let backfill = if feed["backfill"] == true {
+        " (backfill)"
+    } else {
+        ""
+    };
+    format!(
+        "{s}/{res}{backfill}: {} records, {} deletes, {outcome}",
+        feed["records"], feed["deletes"]
+    )
 }
 
 /// Every run manifest, oldest first (run ids sort by time): from the sink when there is one, else

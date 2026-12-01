@@ -360,6 +360,7 @@ async fn delete(
             state_keys: record.state_keys.len() as u64,
             bytes: record.files.iter().map(|f| f.bytes).sum::<u64>() + record.media_bytes,
         }),
+        query: None,
     };
     let log = AccessLog::new(out);
     log.append(&line)?;
