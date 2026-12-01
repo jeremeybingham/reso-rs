@@ -244,6 +244,10 @@ reso-ingest purge --server mls-one --out data/        # what deleting one source
 
 From a clone, `cargo run -p reso-ingest -- <command>` does the same.
 
+For AI agents, [`.claude/skills/reso-ingest/SKILL.md`](.claude/skills/reso-ingest/SKILL.md) is a skill for operating the
+command: when to use each command, and rules on secrets, licensed data and actions that need a person's go-ahead. Claude
+Code loads it in this repository; copy the folder to `~/.claude/skills/` to use it elsewhere.
+
 Configuration (including per-server filters, per-resource `expand` and flag-field deletes), output format, run ids,
 logs (`--log-format json`, `RUST_LOG`), delete detection, media download and Parquet are described in [reso-ingest/README.md](reso-ingest/README.md).
 

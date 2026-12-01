@@ -36,6 +36,7 @@ layer), #78 (production scale) and #116 (offline work order) are closed. Open wo
 | Profiling: how to run it, baseline results and leads (#162) | `docs/PERFORMANCE.md`, `scripts/profile.sh` |
 | Deployment guide, alert runbooks, support statement | `docs/OPERATIONS.md` (each alert's `runbook_url` points at its section; a test checks they match) |
 | Vulnerability reports, supply-chain checks | `SECURITY.md`, `deny.toml` (cargo-deny), `.cargo/audit.toml` |
+| Agent skill for operating the `reso-ingest` command (keep in step with the commands) | `.claude/skills/reso-ingest/SKILL.md` |
 | How the project was built with Claude (background only) | `dev_summary.md` |
 | Current state and next step (local, git-ignored) | `SESSION.md` |
 
