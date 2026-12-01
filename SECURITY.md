@@ -20,5 +20,7 @@ Checked in CI on every pull request and push to `main` ([`.github/workflows/ci.y
 
 New dependencies need the owner's go-ahead ([`AGENTS.md`](AGENTS.md)). The container image is a static binary on
 `scratch` with no shell or package manager; its only C code is the `ring` and `aws-lc` crypto libraries.
-SBOMs and signed tags and artifacts are planned in
-[#158](https://github.com/jeremeybingham/reso-rs/issues/158).
+From 0.5.0, releases have signed tags, CycloneDX SBOMs for both crates and the image, and the image is published to
+`ghcr.io/jeremeybingham/reso-ingest` signed with cosign keyless and with build provenance
+([`.github/workflows/release.yml`](.github/workflows/release.yml), #158). How to check them:
+[`docs/STABILITY.md`, "Checking a release"](docs/STABILITY.md#checking-a-release).

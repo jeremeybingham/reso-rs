@@ -252,7 +252,8 @@ Code loads it in this repository; copy the folder to `~/.claude/skills/` to use 
 Configuration (including per-server filters, per-resource `expand` and flag-field deletes), output format, run ids,
 logs (`--log-format json`, `RUST_LOG`), delete detection, media download and Parquet are described in [reso-ingest/README.md](reso-ingest/README.md).
 
-A container image (static binary on an empty base, about 30 MB; build it yourself, none is published yet) and Kubernetes and systemd examples are in
+A container image (static binary on an empty base, about 30 MB; build it yourself until 0.5.0, the first release published to
+`ghcr.io/jeremeybingham/reso-ingest`, signed, see [Release artifacts](docs/STABILITY.md#release-artifacts)) and Kubernetes and systemd examples are in
 [`Dockerfile`](Dockerfile) and [`deploy/`](deploy/); see [Containers and deployment](reso-ingest/README.md#containers-and-deployment).
 
 ## Examples
@@ -302,7 +303,7 @@ layer), #78 (production scale) and #116 (offline work order) are closed; what th
   then the verification pass in [#76](https://github.com/jeremeybingham/reso-rs/issues/76) (auth, paging, replication
   order, limits, `$metadata`, deletes, media) and its fixes; the [compatibility table](docs/COMPATIBILITY.md) filled in
   for that server; wide records in the load test ([#163](https://github.com/jeremeybingham/reso-rs/issues/163); the full fixture generator is [#192](https://github.com/jeremeybingham/reso-rs/issues/192), after 0.5.0); SBOMs,
-  signed tags and a published container image ([#158](https://github.com/jeremeybingham/reso-rs/issues/158)). The
+  signed tags and a published container image ([#158](https://github.com/jeremeybingham/reso-rs/issues/158); release workflow in place). The
   largest likely change is a replication mode without the two-field `$orderby` (#76, section 3), which would break
   the API.
 - **Toward 1.0:** at least one more minor release used in production without a breaking change

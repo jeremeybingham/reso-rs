@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Load test (`reso-ingest/examples/loadtest.rs`): `--seed-records PATH` replays the Property records of the RESO
   reference server's seed (about 15 KB and 440 fields each) instead of the ten-field record, and `--fill-percent` leaves
   out a per-record share of their fields; results in `reso-ingest/LOADTEST.md` (#163).
+- Release workflow (`.github/workflows/release.yml`): a signed `vX.Y.Z` tag writes CycloneDX SBOMs for both crates and
+  the image (`scripts/sbom.sh`), publishes `ghcr.io/jeremeybingham/reso-ingest` signed with cosign keyless, with the
+  SBOM as an attestation and build provenance, and drafts the GitHub release with the SBOMs; unsigned tags are refused.
+  Checks in `docs/STABILITY.md`, "Release artifacts" (#158).
 
 ### Changed
 
