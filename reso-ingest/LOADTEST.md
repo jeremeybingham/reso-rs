@@ -30,6 +30,29 @@ or a bucket, `--s3-bucket B --s3-region R --s3-prefix lt/{unique}` or `--gcs-buc
 with `--features s3`; credentials from the environment as for `sync`). `{unique}` becomes a new value per scenario, so
 each starts with empty state. With a bucket the check downloads the data files from `<prefix>/data/` first.
 
+### Wide records (#163)
+
+```sh
+zcat ~/reso-tools/src/reso-reference-server/seed-data/seed.json.gz > /tmp/seed.json   # RESO reference server seed
+cargo run --release -p reso-ingest --example loadtest -- --records 100000 --scenario clean \
+  --seed-records /tmp/seed.json --fill-percent 40 --workdir /dev/shm/loadtest
+```
+
+`--seed-records PATH` replaces the ten-field record with the `Property` records of a JSON file: the RESO reference
+server's seed (`{"Property": [...], ...}`, gunzipped) or a bare array of records. The reference seed has 50 Property
+records of about 15 KB of JSON each (about 440 fields, all set: dates, timestamps, decimals, booleans, multi-value
+lookups). Record `i` is seed record `i % 50` with its own `ListingKey`, `ListingId`, `ModificationTimestamp` (paging,
+ties and resume work as before) and `ListPrice` (the seed's, moved by up to 20% either way). `--fill-percent N` (default
+100) keeps about N% of each record's other fields, a different set per record and the same set on every run: real
+feeds are wide but sparse. `$metadata` declares every field seen, with a type inferred from the values (`Edm.Date`,
+`Edm.DateTimeOffset`, `Edm.Int64` or `Edm.Decimal`, `Edm.Boolean`, `Collection(...)`, otherwise `Edm.String`), so
+Parquet output has a column per field. The file is read at run time; never commit it or its records (RESO licence).
+
+Limits: there are only 50 distinct records, so Parquet and any compression do better than on a real feed; there is
+no status lifecycle, no deletes over time and no related resources. The metadata-driven generator that would cover
+those is #192. Wide records make large output (about 1.5 GB per 100 000 records at full fill), so use a tmpfs
+`--workdir` and check free space before 1M runs.
+
 `--server-rps N` makes the server answer 429 above N requests a second. The configuration it writes uses
 `max_retries = 6`, `initial_backoff_ms = 100`, `max_backoff_ms = 2000`. Output goes to `target/loadtest/<scenario>`
 and is deleted after the check unless `--keep` (about 760 MB per scenario at 1M records). Results print as JSON on
@@ -58,6 +81,14 @@ machine (and in `faults`, the waits for `Retry-After` and backoff).
 | 2026-11-25 | 00cfe45 + #87 | i9-9900K, WSL2 | deletes | 1000000 | 3 | 4.6 | 652295 | 24 | 3003 | 0 | 0 | 0 | ok |
 | 2026-11-25 | 00cfe45 + #87 | i9-9900K, WSL2 | deletes | 10000000 | 3 | 48.7 | 616283 | 24 | 30003 | 0 | 0 | 0 | ok |
 | 2026-11-26 | 2364279 (#88) | i9-9900K, WSL2 | backfill | 1000000 | 2 | 20.1 | 49676 | 25 | 1004 | 0 | 0 | 0 | ok |
+| 2026-11-30 | 12e6e5c + #163 | i9-9900K, WSL2 | clean, wide 100% | 100000 | 1 | 5.3 | 18799 | 129 | 102 | 0 | 0 | 0 | ok |
+| 2026-11-30 | 12e6e5c + #163 | i9-9900K, WSL2 | clean, wide 40% | 100000 | 1 | 2.5 | 40289 | 77 | 102 | 0 | 0 | 0 | ok |
+| 2026-11-30 | 12e6e5c + #163 | i9-9900K, WSL2 | clean, wide 100%, Parquet | 100000 | 1 | 12.1 | 8264 | 449 | 102 | 0 | 0 | 0 | ok |
+| 2026-11-30 | 12e6e5c + #163 | i9-9900K, WSL2 | clean, wide 40%, Parquet | 100000 | 1 | 5.9 | 16964 | 316 | 102 | 0 | 0 | 0 | ok |
+| 2026-11-30 | 12e6e5c + #163 | i9-9900K, WSL2 | clean, wide 100% | 1000000 | 1 | 58.3 | 17159 | 137 | 1002 | 0 | 0 | 0 | ok |
+| 2026-11-30 | 12e6e5c + #163 | i9-9900K, WSL2 | clean, wide 40% | 1000000 | 1 | 24.7 | 40404 | 100 | 1002 | 0 | 0 | 0 | ok |
+| 2026-11-30 | 12e6e5c + #163 | i9-9900K, WSL2 | clean, wide 100%, Parquet | 1000000 | 1 | 118.5 | 8440 | 493 | 1002 | 0 | 0 | 0 | ok |
+| 2026-11-30 | 12e6e5c + #163 | i9-9900K, WSL2 | clean, wide 40%, Parquet | 1000000 | 1 | 58.8 | 17016 | 580 | 1002 | 0 | 0 | 0 | ok |
 
 For `backfill` wall time is the backfill's two runs, and requests are Property requests (the Member syncs are counted
 apart in the JSON). For `deletes` the records column is keys and records/s is keys per second over the three runs. The fake server set
@@ -137,6 +168,35 @@ cost every page paid before #149.
 - **Memory still grows with the index:** the index stays whole in memory during a run (peak RSS 1.9 GB here, which
   includes the harness's own copies: the whole-rewrite text and a second, loaded index). A save no longer needs a
   serialized copy of the whole index, except for a snapshot.
+
+## Findings from the wide-record runs (#163)
+
+`--seed-records` with the reference server's 50-record seed, output on tmpfs (`/dev/shm`), mimalloc, release build.
+The 100k rows' peak RSS is from `/usr/bin/time` around the sync child (`LOADTEST_WRAP`); the 1M rows are unwrapped.
+
+| records | fill | format | output | child CPU s (user + sys) | 10-field record, same run length |
+|---|---|---|---|---|---|
+| 100000 | 100% | NDJSON | 1.54 GB | 4.9 | 0.15 s, 76 MB |
+| 100000 | 40% | NDJSON | 631 MB | 2.0 | |
+| 100000 | 100% | Parquet | 5.3 MB | 11.7 | 0.28 s |
+| 100000 | 40% | Parquet | 29 MB | 5.4 | |
+| 1000000 | 100% | NDJSON | 15.4 GB | not timed | |
+| 1000000 | 40% | NDJSON | 6.3 GB | not timed | |
+| 1000000 | 100% | Parquet | 47 MB | not timed | |
+| 1000000 | 40% | Parquet | 284 MB | not timed | |
+
+- **The sync, not the fake server, sets the pace:** the child's wall time matches the run's, and it is busy for about
+  92% of it (100% fill, NDJSON).
+- **NDJSON cost follows bytes:** about 3.2 ns of CPU per output byte at full fill against 2.0 for the 10-field record;
+  a wide record costs about 30 times a narrow one (49 µs against 1.5 µs) at about 20 times the bytes.
+- **Parquet cost grows faster than bytes:** 117 µs per wide record against 2.8 µs, about 42 times, so one column per
+  field (440 here) adds cost beyond the text. It is 2.4 times NDJSON's CPU at full fill (1.9 times for the 10-field
+  record in the same runs).
+- **Memory:** NDJSON stays flat with the pull (129 MiB at 100k, 137 MiB at 1M, against 25 to 48 MiB for 10 fields; one
+  page of 1000 wide records is about 15 MB of text). Parquet holds a row group: 449 to 580 MiB peak.
+- **Throughput at 1M:** 17 000 records a second at full fill and 40 000 at 40% (NDJSON); 8 400 and 17 000 for Parquet.
+- **Parquet sizes are too good:** 50 distinct records compress 290 times at full fill. A real feed will be far
+  larger; the generator in #192 is the way to measure it.
 
 ## Not covered yet
 

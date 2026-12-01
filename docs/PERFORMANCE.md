@@ -222,7 +222,15 @@ output read back from the bucket for the check; and an `incremental` scenario ti
   broken down further).
 - Peak RSS is about 2.5 times NDJSON's: a row group is held until it is written.
 - The invented records repeat the same remarks, so Parquet compresses them 38 times; real records will compress far
-  less (#163 would make the data realistic). The NDJSON size is realistic for about 750-byte records.
+  less. The NDJSON size is realistic for about 750-byte records.
+
+### Wide records (#163)
+
+`loadtest --seed-records` replays the RESO reference server's Property records (about 15 KB and 440 fields each);
+rows and findings in [LOADTEST.md](../reso-ingest/LOADTEST.md#findings-from-the-wide-record-runs-163). At 100k records
+the sync child used 4.9 CPU s for NDJSON (0.15 s for the 10-field record) and 11.7 s for Parquet (0.28 s). NDJSON
+cost follows output bytes (about 3.2 ns a byte); Parquet costs about 42 times more per record for about 20 times the
+bytes, so per-column work matters more for Parquet leads than the text path. Not profiled under callgrind yet.
 
 ### Buckets
 

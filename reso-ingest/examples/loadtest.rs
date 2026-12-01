@@ -37,6 +37,10 @@
 //!   page at each tenth of the run, next to a whole rewrite of the index (the cost of every save
 //!   before #149), and checks that a fresh load equals the index in memory. Not in `all`.
 //!
+//! `--seed-records PATH` serves wide records instead: the `Property` records of the RESO reference
+//! server's seed (gunzipped, read at run time, never committed), each with its own key, timestamp
+//! and price, and with `--fill-percent` a per-record share of fields left out (#163).
+//!
 //! `LOADTEST_WRAP="valgrind --tool=callgrind ..."` runs each sync child under that command (the
 //! fake server stays native); `scripts/profile.sh` uses it for callgrind and timed runs (#162).
 //!
@@ -125,6 +129,16 @@ struct Args {
     /// (needs the `s3` feature); the data files are then read back from the bucket for the check
     #[arg(long, default_value = "", allow_hyphen_values = true)]
     sync_args: String,
+    /// Wide records (#163): replay the `Property` records of this file (the RESO reference
+    /// server's seed, gunzipped: `zcat seed-data/seed.json.gz > seed.json`), each with its own key,
+    /// id, timestamp and price, instead of the 10-field invented record. Read at run time; never
+    /// commit the file (RESO licence)
+    #[arg(long)]
+    seed_records: Option<PathBuf>,
+    /// With `--seed-records`: share of each record's other fields kept, in percent; the rest are
+    /// left out, a different set per record (a sparse feed)
+    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u8).range(1..=100))]
+    fill_percent: u8,
 }
 
 // Same allocator as the binary, so the sync child measures what `reso-ingest` would run
@@ -262,6 +276,8 @@ struct Fake {
     /// Member records added per second since `started` (0: no Member resource)
     members_per_second: u64,
     started: Instant,
+    /// `--seed-records`: replayed wide records instead of [`Fake::record`]
+    replay: Option<Replay>,
 }
 
 impl Fake {
@@ -291,6 +307,14 @@ impl Fake {
             "PostalCode": format!("{:05}", 10_000 + i % 89_999),
             "PublicRemarks": self.remarks,
         })
+    }
+
+    /// Record `i` as JSON text, appended to `out`
+    fn record_text(&self, i: u64, out: &mut String) {
+        match &self.replay {
+            Some(r) => r.record(i, &self.timestamp(i), out),
+            None => out.push_str(&self.record(i).to_string()),
+        }
     }
 
     /// The first index after a resume filter (`(TS gt X or (TS eq X and Key gt 'K'))` or `TS gt X`)
@@ -348,6 +372,166 @@ impl Fake {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Wide records (#163): replay of the reference server's seed
+
+/// Fields every replayed record keeps and sets itself
+const REPLAY_SET: [&str; 4] = [
+    "ListingKey",
+    "ListingId",
+    "ModificationTimestamp",
+    "ListPrice",
+];
+
+/// One seed record: its other fields as `"name":value` text, in the seed's order
+struct Template {
+    fields: Vec<String>,
+    price: f64,
+}
+
+/// `--seed-records`: record `i` is template `i % len` with key `L{i:09}`, id, timestamp and price
+/// of its own, and with `--fill-percent` below 100 a per-record set of the other fields left out
+struct Replay {
+    templates: Vec<Template>,
+    /// (field, OData type) for `$metadata`, inferred from the values: every field seen, set fields first
+    types: Vec<(String, &'static str)>,
+    fill_percent: u8,
+}
+
+impl Replay {
+    fn load(path: &Path, fill_percent: u8) -> Replay {
+        let text = std::fs::read(path)
+            .unwrap_or_else(|e| panic!("--seed-records {}: {e}", path.display()));
+        let doc: Value = serde_json::from_slice(&text).unwrap_or_else(|e| {
+            panic!(
+                "--seed-records {}: not JSON ({e}); gunzip it first",
+                path.display()
+            )
+        });
+        // The reference seed is {"Property": [...], ...}; a bare array of records works too
+        let records = doc
+            .get("Property")
+            .unwrap_or(&doc)
+            .as_array()
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| panic!("--seed-records: no Property records in {}", path.display()));
+        let mut types: Vec<(String, &'static str)> = vec![
+            ("ListingKey".into(), "Edm.String"),
+            ("ListingId".into(), "Edm.String"),
+            ("ModificationTimestamp".into(), "Edm.DateTimeOffset"),
+            ("ListPrice".into(), "Edm.Decimal"),
+        ];
+        let mut index: BTreeMap<String, usize> = BTreeMap::new();
+        let mut templates = Vec::new();
+        for record in records {
+            let map = record.as_object().expect("seed records are objects");
+            let mut fields = Vec::new();
+            for (name, value) in map {
+                if REPLAY_SET.contains(&name.as_str()) {
+                    continue;
+                }
+                fields.push(format!("{}:{value}", Value::String(name.clone())));
+                let ty = infer_type(value);
+                match index.get(name) {
+                    Some(&at) => types[at].1 = merge_types(types[at].1, ty),
+                    None => {
+                        index.insert(name.clone(), types.len());
+                        types.push((name.clone(), ty));
+                    }
+                }
+            }
+            let price = map
+                .get("ListPrice")
+                .and_then(Value::as_f64)
+                .unwrap_or(300_000.0);
+            templates.push(Template { fields, price });
+        }
+        for t in &mut types {
+            if t.1 == "null" {
+                t.1 = "Edm.String";
+            }
+        }
+        Replay {
+            templates,
+            types,
+            fill_percent,
+        }
+    }
+
+    fn record(&self, i: u64, timestamp: &str, out: &mut String) {
+        let t = &self.templates[(i % self.templates.len() as u64) as usize];
+        // The template's price, moved by up to +-20% per record, whole dollars
+        let price = (t.price * (0.8 + (mix(i, u64::MAX) % 4001) as f64 / 10_000.0)).round() as u64;
+        out.push_str(&format!(
+            r#"{{"ListingKey":"L{i:09}","ListingId":"X{}","ModificationTimestamp":"{timestamp}","ListPrice":{price}"#,
+            i * 7 + 3
+        ));
+        for (f, field) in t.fields.iter().enumerate() {
+            if self.fill_percent < 100 && mix(i, f as u64) % 100 >= u64::from(self.fill_percent) {
+                continue;
+            }
+            out.push(',');
+            out.push_str(field);
+        }
+        out.push('}');
+    }
+}
+
+/// A repeatable hash of (record, field) (splitmix64 finalizer)
+fn mix(i: u64, f: u64) -> u64 {
+    let mut z = i
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(f.wrapping_mul(0xD6E8_FEB8_6659_FD93));
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// The OData type a JSON value suggests ("null" when it says nothing)
+fn infer_type(v: &Value) -> &'static str {
+    match v {
+        Value::Bool(_) => "Edm.Boolean",
+        Value::Number(n) if n.is_i64() || n.is_u64() => "Edm.Int64",
+        Value::Number(_) => "Edm.Decimal",
+        Value::String(s) if is_date(s) => "Edm.Date",
+        Value::String(s) if s.len() > 10 && is_date(&s[..10]) && s.as_bytes()[10] == b'T' => {
+            "Edm.DateTimeOffset"
+        }
+        Value::String(_) => "Edm.String",
+        Value::Array(a) => match a.iter().map(infer_type).find(|t| *t != "null") {
+            Some("Edm.Boolean") => "Collection(Edm.Boolean)",
+            Some("Edm.Int64") | Some("Edm.Decimal") => "Collection(Edm.Decimal)",
+            _ => "Collection(Edm.String)",
+        },
+        Value::Null => "null",
+        // Complex values: Parquet keeps them as JSON text
+        Value::Object(_) => "Edm.String",
+    }
+}
+
+fn is_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(k, c)| k == 4 || k == 7 || c.is_ascii_digit())
+}
+
+/// One type for a field whose values suggested `a` and `b`
+fn merge_types(a: &'static str, b: &'static str) -> &'static str {
+    match (a, b) {
+        _ if a == b => a,
+        ("null", t) | (t, "null") => t,
+        ("Edm.Int64", "Edm.Decimal") | ("Edm.Decimal", "Edm.Int64") => "Edm.Decimal",
+        (x, y) if x.starts_with("Collection(") && y.starts_with("Collection(") => {
+            "Collection(Edm.String)"
+        }
+        _ => "Edm.String",
+    }
+}
+
 fn after<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     s.find(prefix).map(|p| &s[p + prefix.len()..])
 }
@@ -358,8 +542,8 @@ enum Reply {
     Truncate(Vec<u8>),
 }
 
-fn metadata_xml(members: bool) -> Vec<u8> {
-    let props = [
+fn metadata_xml(members: bool, replay: Option<&Replay>) -> Vec<u8> {
+    let invented = [
         ("ListingKey", "Edm.String"),
         ("ListingId", "Edm.String"),
         ("ModificationTimestamp", "Edm.DateTimeOffset"),
@@ -371,6 +555,10 @@ fn metadata_xml(members: bool) -> Vec<u8> {
         ("PostalCode", "Edm.String"),
         ("PublicRemarks", "Edm.String"),
     ];
+    let props: Vec<(&str, &str)> = match replay {
+        Some(r) => r.types.iter().map(|(n, t)| (n.as_str(), *t)).collect(),
+        None => invented.to_vec(),
+    };
     let fields: String = props
         .iter()
         .map(|(n, t)| format!(r#"<Property Name="{n}" Type="{t}"/>"#))
@@ -413,7 +601,7 @@ fn respond(fake: &Fake, target: &str, host: &str) -> Reply {
         return Reply::Send(
             200,
             "application/xml",
-            metadata_xml(fake.members_per_second > 0),
+            metadata_xml(fake.members_per_second > 0, fake.replay.as_ref()),
             vec![],
         );
     }
@@ -484,22 +672,27 @@ fn respond(fake: &Fake, target: &str, host: &str) -> Reply {
     let from = (start + skip).min(fake.n);
     let to = (from + top.min(fake.cap)).min(fake.n);
     let keys_only = q.get("$select").map(String::as_str) == Some("ListingKey");
-    let value: Vec<Value> = (from..to)
-        .filter(|i| !fake.gone(*i))
-        .map(|i| {
-            if keys_only {
-                json!({"ListingKey": format!("L{i:09}")})
-            } else {
-                fake.record(i)
-            }
-        })
-        .collect();
-    let mut body = json!({ "value": value });
+    // Built as text: a page of wide records is megabytes, and a `Value` per record would make the
+    // server, not the sync, the cost being measured
+    let mut body = String::from(r#"{"value":["#);
+    for i in (from..to).filter(|i| !fake.gone(*i)) {
+        if !body.ends_with('[') {
+            body.push(',');
+        }
+        if keys_only {
+            body.push_str(&format!(r#"{{"ListingKey":"L{i:09}"}}"#));
+        } else {
+            fake.record_text(i, &mut body);
+        }
+    }
+    body.push(']');
     if to < fake.n {
         let raw = target.split("&$skip=").next().unwrap_or(target);
-        body["@odata.nextLink"] = json!(format!("http://{host}{raw}&$skip={}", skip + (to - from)));
+        let link = format!("http://{host}{raw}&$skip={}", skip + (to - from));
+        body.push_str(&format!(r#","@odata.nextLink":{}"#, Value::String(link)));
     }
-    let bytes = body.to_string().into_bytes();
+    body.push('}');
+    let bytes = body.into_bytes();
     match kind {
         2 => {
             fake.counters.truncate.fetch_add(1, Ordering::Relaxed);
@@ -1065,6 +1258,10 @@ async fn run_scenario(args: &Args, scenario: &str) -> Report {
             0
         },
         started: Instant::now(),
+        replay: args
+            .seed_records
+            .as_deref()
+            .map(|p| Replay::load(p, args.fill_percent)),
     });
     let url = start_server(fake.clone()).await;
     let dir = args.workdir.join(scenario);
@@ -1147,6 +1344,7 @@ async fn run_scenario(args: &Args, scenario: &str) -> Report {
         "page_size": args.page_size,
         "server_cap": args.server_cap,
         "remarks_bytes": args.remarks_bytes,
+        "seed_records": fake.replay.as_ref().map(|r| json!({"templates": r.templates.len(), "fill_percent": r.fill_percent})),
         "finished": finished,
         "runs": runs,
         "failed_runs": failures,
@@ -1512,6 +1710,80 @@ mod tests {
             assert_eq!(parse_ts(&format_ts(t)), Some(t));
         }
         assert_eq!(format_ts(BASE_EPOCH + 59 * 86_400), "2026-03-01T00:00:00Z");
+    }
+
+    /// An invented two-record seed in the reference server's shape
+    fn seed_file(dir: &Path) -> PathBuf {
+        let path = dir.join("seed.json");
+        let seed = json!({
+            "Property": [
+                {"ListingKey": "a", "ListPrice": 200000, "City": "Ünterberg", "Beds": 3,
+                 "OnMarketDate": "2026-02-01", "PhotosChangeTimestamp": "2026-02-01T10:00:00.5Z",
+                 "Appliances": ["Range", "Dryer"], "Pool": true, "Lot": 0.25},
+                {"ListingKey": "b", "ListPrice": 450000, "Beds": 4.5, "Lot": null, "Extra": "x"}
+            ],
+            "Media": [{"MediaKey": "m"}]
+        });
+        std::fs::write(&path, seed.to_string()).unwrap();
+        path
+    }
+
+    #[test]
+    fn replay_types_follow_the_values() {
+        let dir = std::env::temp_dir().join(format!("loadtest-replay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let r = Replay::load(&seed_file(&dir), 100);
+        let _ = std::fs::remove_dir_all(&dir);
+        let types: BTreeMap<&str, &str> = r.types.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+        assert_eq!(types["ListingKey"], "Edm.String");
+        assert_eq!(types["ModificationTimestamp"], "Edm.DateTimeOffset");
+        assert_eq!(types["City"], "Edm.String");
+        assert_eq!(types["Beds"], "Edm.Decimal"); // 3 and 4.5
+        assert_eq!(types["OnMarketDate"], "Edm.Date");
+        assert_eq!(types["PhotosChangeTimestamp"], "Edm.DateTimeOffset");
+        assert_eq!(types["Appliances"], "Collection(Edm.String)");
+        assert_eq!(types["Pool"], "Edm.Boolean");
+        assert_eq!(types["Lot"], "Edm.Decimal"); // 0.25 and null
+        assert_eq!(types["Extra"], "Edm.String");
+        assert_eq!(r.templates.len(), 2);
+        let xml = String::from_utf8(metadata_xml(false, Some(&r))).unwrap();
+        let md = reso_client::Metadata::parse(&xml).unwrap();
+        assert_eq!(
+            md.resource("Property").unwrap().properties.len(),
+            types.len()
+        );
+    }
+
+    #[test]
+    fn replayed_records_are_whole_and_keyed_by_index() {
+        let dir = std::env::temp_dir().join(format!("loadtest-replay2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let full = Replay::load(&seed_file(&dir), 100);
+        let sparse = Replay::load(&seed_file(&dir), 50);
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut kept = 0;
+        for i in [0u64, 1, 2, 999_999] {
+            let mut text = String::new();
+            full.record(i, "2026-01-01T00:00:00Z", &mut text);
+            let v: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(v["ListingKey"], format!("L{i:09}"));
+            assert_eq!(v["ModificationTimestamp"], "2026-01-01T00:00:00Z");
+            let base = if i % 2 == 0 { 200_000.0 } else { 450_000.0 };
+            let price = v["ListPrice"].as_f64().unwrap();
+            assert!(price >= base * 0.8 && price <= base * 1.2, "{price}");
+            let mut again = String::new();
+            full.record(i, "2026-01-01T00:00:00Z", &mut again);
+            assert_eq!(text, again, "repeatable");
+            let mut s = String::new();
+            sparse.record(i, "2026-01-01T00:00:00Z", &mut s);
+            let sv: Value = serde_json::from_str(&s).unwrap();
+            for f in REPLAY_SET {
+                assert!(sv.get(f).is_some(), "{f} always set");
+            }
+            kept += sv.as_object().unwrap().len() - REPLAY_SET.len();
+        }
+        // Templates hold 7 and 3 other fields; two records of each: 20 at 100%
+        assert!(kept > 0 && kept < 20, "{kept}");
     }
 }
 
