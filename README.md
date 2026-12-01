@@ -301,7 +301,7 @@ layer), #78 (production scale) and #116 (offline work order) are closed; what th
 - **0.5.0** (milestone `0.5.0`): read-only access to a vendor server ([#32](https://github.com/jeremeybingham/reso-rs/issues/32)),
   then the verification pass in [#76](https://github.com/jeremeybingham/reso-rs/issues/76) (auth, paging, replication
   order, limits, `$metadata`, deletes, media) and its fixes; the [compatibility table](docs/COMPATIBILITY.md) filled in
-  for that server; realistic load fixtures ([#163](https://github.com/jeremeybingham/reso-rs/issues/163)); SBOMs,
+  for that server; wide records in the load test ([#163](https://github.com/jeremeybingham/reso-rs/issues/163); the full fixture generator is [#192](https://github.com/jeremeybingham/reso-rs/issues/192), after 0.5.0); SBOMs,
   signed tags and a published container image ([#158](https://github.com/jeremeybingham/reso-rs/issues/158)). The
   largest likely change is a replication mode without the two-field `$orderby` (#76, section 3), which would break
   the API.

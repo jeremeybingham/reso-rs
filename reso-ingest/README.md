@@ -821,7 +821,8 @@ The recipe was checked with DuckDB 1.5 on files the writer made; it is not run i
 
 `cargo run --release -p reso-ingest --example loadtest -- --records 1000000` syncs a million invented records from a
 fake server with injected faults and kills, and checks that none is lost. How it works and the recorded numbers (25 MiB
-peak memory at 1M records) are in [LOADTEST.md](LOADTEST.md).
+peak memory at 1M records) are in [LOADTEST.md](LOADTEST.md). `--seed-records` runs it with the wide records of the RESO
+reference server's seed (#163).
 
 ## As a library
 

@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   log unless `--no-audit` (#188).
 - `reso-ingest status --json` and `history --json` (#188).
 - `reso-ingest discover --resource R --fields`: one resource's fields and the enum types they use (#188).
+- Load test (`reso-ingest/examples/loadtest.rs`): `--seed-records PATH` replays the Property records of the RESO
+  reference server's seed (about 15 KB and 440 fields each) instead of the ten-field record, and `--fill-percent` leaves
+  out a per-record share of their fields; results in `reso-ingest/LOADTEST.md` (#163).
 
 ### Changed
 
