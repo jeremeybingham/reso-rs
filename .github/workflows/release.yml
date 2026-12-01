@@ -1,0 +1,217 @@
+# Release artifacts (#158): SBOMs, the reso-ingest image on GHCR, signatures and provenance.
+#
+#   tag vX.Y.Z      checks the tag is signed (GitHub shows it "Verified"), writes the CycloneDX SBOMs
+#                   (scripts/sbom.sh), pushes ghcr.io/<owner>/reso-ingest:X.Y.Z, X.Y and latest (a pre-release
+#                   tag such as v0.5.0-rc.1 gets only its own tag), signs the image with cosign keyless (GitHub's
+#                   OIDC identity, recorded in Sigstore's public log), attaches the image SBOM as a signed
+#                   attestation, adds build provenance for the image and the SBOM files, and opens a draft GitHub
+#                   release with the SBOMs attached. The owner publishes the draft.
+#   run by hand     the same steps with image tag test-<commit> and no release: a trial of this workflow.
+#
+# Publishing to crates.io stays manual (docs/STABILITY.md, "Release checklist").
+name: Release
+
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  COSIGN_VERSION: v3.1.6
+  CARGO_CYCLONEDX_VERSION: 0.5.10
+
+jobs:
+  tag:
+    name: Signed tag
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      # A lightweight tag has no tag object and so no signature: both fail here.
+      - name: Check the tag is signed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha')
+          read -r type sha <<< "$object"
+          if [ "$type" != tag ]; then
+            echo "::error::$TAG is a lightweight tag; release tags are signed: git tag -s $TAG"
+            exit 1
+          fi
+          verification=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq '.verification')
+          echo "$verification"
+          if [ "$(jq -r .verified <<< "$verification")" != true ]; then
+            echo "::error::$TAG is not signed by a key registered on GitHub ($(jq -r .reason <<< "$verification"))"
+            exit 1
+          fi
+
+  sbom:
+    name: SBOMs
+    needs: tag
+    # Runs after a passing tag check, or with no tag check on a run by hand
+    if: ${{ !cancelled() && (needs.tag.result == 'success' || needs.tag.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write       # provenance signing
+      attestations: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Version
+        id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version=${GITHUB_REF_NAME#v}; else version="test-${GITHUB_SHA::12}"; fi
+          crate=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "reso-client") | .version')
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$version" != "$crate" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the crate version $crate"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx@${{ env.CARGO_CYCLONEDX_VERSION }}
+
+      - name: Write the SBOMs
+        run: scripts/sbom.sh "$VERSION" out
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: out/*.cdx.json
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sbom-${{ steps.version.outputs.version }}
+          path: out/
+
+  image:
+    name: Image
+    needs: sbom
+    if: ${{ !cancelled() && needs.sbom.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write       # push to GHCR
+      id-token: write       # keyless signing and provenance
+      attestations: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/reso-ingest
+      VERSION: ${{ needs.sbom.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: sbom-${{ env.VERSION }}
+          path: out/
+
+      - name: Tags
+        id: tags
+        run: |
+          tags="$IMAGE:$VERSION"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            case "$VERSION" in
+              *-*) ;;                                     # pre-release: its own tag only
+              *) tags="$tags,$IMAGE:${VERSION%.*},$IMAGE:latest" ;;
+            esac
+          fi
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "Image tags: $tags"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+          provenance: false   # provenance comes from attest-build-provenance below
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Check the pushed image runs
+        run: docker run --rm "$IMAGE@${{ steps.push.outputs.digest }}" --version
+
+      - uses: sigstore/cosign-installer@v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      - name: Sign (keyless) and attach the SBOM
+        env:
+          REF: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+        run: |
+          cosign sign --yes "$REF"
+          cosign attest --yes --type cyclonedx --predicate "out/reso-ingest-image-$VERSION.cdx.json" "$REF"
+          identity="https://github.com/${{ github.workflow_ref }}"
+          cosign verify --certificate-identity "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$REF" > /dev/null
+          cosign verify-attestation --type cyclonedx --certificate-identity "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$REF" > /dev/null
+          echo "Published and signed $REF" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  release:
+    name: Draft release
+    needs: [ sbom, image ]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.sbom.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: sbom-${{ env.VERSION }}
+          path: out/
+
+      - name: Draft the release with the SBOMs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/reso-ingest
+        run: |
+          prerelease=()
+          case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
+          cat > notes.md <<EOF
+          Changes: [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md).
+
+          Crates: \`reso-client\` and \`reso-ingest\` $VERSION on crates.io.
+          Image: \`$IMAGE:$VERSION\`, signed keyless with cosign, with its SBOM as a signed attestation.
+          Checking a release: docs/STABILITY.md, "Checking a release".
+
+          SBOMs (CycloneDX 1.6): the two crates (all features, every target) and the image's binary.
+          EOF
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag "${prerelease[@]}" \
+            --title "$TAG" --notes-file notes.md out/*.cdx.json

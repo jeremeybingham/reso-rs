@@ -75,7 +75,8 @@ stays `pub(crate)`. `DownloadTarget` gets no new required methods in 1.x (a new 
 - `reso-ingest`: the `rust-version` in its `Cargo.toml` (1.89, set by its dependencies: `crc-fast` under
   `object_store`; arrow and parquet need 1.88). As a binary built from source or used as the container image, it follows its
   dependencies; CI checks the same number.
-- The container image is built with the toolchain named in the `Dockerfile`.
+- The container image is built with the toolchain named in the `Dockerfile`; from 0.5.0 it is published to GHCR
+  ([Release artifacts](#release-artifacts)).
 
 ## Deprecation policy
 
@@ -97,7 +98,8 @@ The release plan is the tracker [#179](https://github.com/jeremeybingham/reso-rs
 3. **0.5.0** (milestone `0.5.0`): the #76 pass against at least one vendor server (#32), its fixes, and the
    compatibility table ([`COMPATIBILITY.md`](COMPATIBILITY.md)) filled in for it; realistic load fixtures (#163);
    release artifacts: SBOM, signed tags and a signed container image
-   ([#158](https://github.com/jeremeybingham/reso-rs/issues/158)). The largest likely API change is a replication
+   ([#158](https://github.com/jeremeybingham/reso-rs/issues/158); the workflow is in place, see
+   [Release artifacts](#release-artifacts)). The largest likely API change is a replication
    mode without the two-field `$orderby` (#76, section 3).
 4. After 0.5.0, at least one more minor release used in production with no breaking change needed, before tagging
    1.0.
@@ -116,8 +118,51 @@ The release plan is the tracker [#179](https://github.com/jeremeybingham/reso-rs
 5. `cargo package --workspace` builds both packages from their `.crate` files (it resolves `reso-client` from the
    workspace, so it works before the client is on crates.io); check `cargo package -p reso-ingest --list` ships no
    test data, `local-data/` or secrets.
-6. Tag `vX.Y.Z` (signed once #158 is done) and push the tag.
-7. Publish in order: `cargo publish -p reso-client` first; once that version shows on crates.io,
+6. Tag with a signed tag, `git tag -s vX.Y.Z -m "reso-client and reso-ingest X.Y.Z"` (an SSH key registered on
+   GitHub as a signing key; `git tag -v vX.Y.Z` checks it locally), and push the tag. The tag starts
+   `.github/workflows/release.yml`, which refuses an unsigned or lightweight tag and a tag that does not match the
+   crate version, then writes the SBOMs, publishes and signs the image and drafts the GitHub release (see
+   [Release artifacts](#release-artifacts)). A trial of the workflow is a run by hand (Actions, "Release", "Run
+   workflow"): image tag `test-<commit>`, no release.
+7. Check the workflow passed and the draft release holds the three SBOMs; run the checks in
+   [Checking a release](#checking-a-release); publish the draft.
+8. Publish in order: `cargo publish -p reso-client` first; once that version shows on crates.io,
    `cargo publish --dry-run -p reso-ingest`, then `cargo publish -p reso-ingest`.
-8. Check that docs.rs built both crates (`reso-ingest` with its `parquet` and `s3` features, set in its
+9. Check that docs.rs built both crates (`reso-ingest` with its `parquet` and `s3` features, set in its
    `[package.metadata.docs.rs]`).
+
+## Release artifacts
+
+From 0.5.0 (#158), a `vX.Y.Z` tag produces:
+
+- **SBOMs** (CycloneDX 1.6 JSON, written by `scripts/sbom.sh` with `cargo-cyclonedx`), attached to the GitHub release:
+  `reso-client-X.Y.Z.cdx.json` and `reso-ingest-X.Y.Z.cdx.json` (all features, every target: what a crates.io user
+  may build) and `reso-ingest-image-X.Y.Z.cdx.json` (what the image holds: `parquet`, `s3` and the default features,
+  musl, no build dependencies). Each file has build provenance from GitHub.
+- **The image** `ghcr.io/jeremeybingham/reso-ingest:X.Y.Z` (also `X.Y` and `latest`; a pre-release such as
+  `0.5.0-rc.1` gets only its own tag), signed with cosign keyless (the release workflow's GitHub identity, recorded in
+  Sigstore's public log), with its SBOM as a signed CycloneDX attestation and GitHub build provenance.
+- **A signed tag**: SSH-signed, shown as "Verified" on GitHub.
+
+The crates on crates.io are published by hand (step 8 above); crates.io does not hold signatures.
+
+### Checking a release
+
+```sh
+# The tag
+git fetch --tags && git tag -v vX.Y.Z      # needs gpg.ssh.allowedSignersFile listing the signing key
+gh api repos/jeremeybingham/reso-rs/git/ref/tags/vX.Y.Z --jq .object.sha \
+  | xargs -I{} gh api repos/jeremeybingham/reso-rs/git/tags/{} --jq .verification.verified   # true
+
+# The image: signature, SBOM attestation, provenance
+IMAGE=ghcr.io/jeremeybingham/reso-ingest:X.Y.Z
+ID=https://github.com/jeremeybingham/reso-rs/.github/workflows/release.yml@refs/tags/vX.Y.Z
+cosign verify --certificate-identity "$ID" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$IMAGE"
+cosign verify-attestation --type cyclonedx --certificate-identity "$ID" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com "$IMAGE" > /dev/null
+gh attestation verify "oci://$IMAGE" -R jeremeybingham/reso-rs
+
+# An SBOM file from the release
+gh release download vX.Y.Z -R jeremeybingham/reso-rs -p '*.cdx.json'
+gh attestation verify reso-client-X.Y.Z.cdx.json -R jeremeybingham/reso-rs
+```

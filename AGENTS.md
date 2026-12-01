@@ -32,7 +32,7 @@ layer), #78 (production scale) and #116 (offline work order) are closed. Open wo
 | Runnable examples (written against Bridge's `actris_ref`) | `examples/` |
 | Version history | `CHANGELOG.md` |
 | Which vendor servers are checked | `docs/COMPATIBILITY.md` |
-| 1.0 plan, MSRV and deprecation policy, release checklist | `docs/STABILITY.md` |
+| 1.0 plan, MSRV and deprecation policy, release checklist, release artifacts and how to check them | `docs/STABILITY.md` |
 | Profiling: how to run it, baseline results and leads (#162) | `docs/PERFORMANCE.md`, `scripts/profile.sh` |
 | Deployment guide, alert runbooks, support statement | `docs/OPERATIONS.md` (each alert's `runbook_url` points at its section; a test checks they match) |
 | Vulnerability reports, supply-chain checks | `SECURITY.md`, `deny.toml` (cargo-deny), `.cargo/audit.toml` |
@@ -140,7 +140,9 @@ tests/              queries_tests.rs (URL building), client_http_tests.rs (wirem
                     auth_logs.rs (no secrets in tracing output; own binary),
                     live_reference_server.rs (`#[ignore]`, needs RESO_LIVE_URL)
 Dockerfile          reso-ingest image: static musl binary on scratch, `parquet` and `s3` features, CA bundle for S3 (CI: .github/workflows/container.yml)
+.github/workflows/release.yml  on a signed `v*` tag: SBOMs, image to GHCR signed with cosign keyless + SBOM attestation + provenance, draft release (#158)
 scripts/profile.sh  timed + callgrind run of one load-test scenario (#162), `profiling` Cargo profile; results in docs/PERFORMANCE.md
+scripts/sbom.sh     CycloneDX SBOMs of both crates and the image (cargo-cyclonedx), used by release.yml
 deploy/             kubernetes/ (ConfigMap+Secret+PVC, CronJob for sync, Deployment+Service for serve), systemd/ unit,
                     observability/ (Prometheus + Grafana kit for serve, #161: setup.sh native or compose.yaml; a test checks its metric names and runbooks)
 examples/           test_*.rs feature demos, analyze_*.rs real-data analysis

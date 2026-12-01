@@ -1,10 +1,8 @@
 name: Container
 
-# Builds the reso-ingest image and checks it runs. Nothing is pushed to a registry:
-# publishing an image is a release action (the owner's call).
+# Builds the reso-ingest image and checks it runs. Nothing is pushed to a registry: release tags
+# publish and sign the image in release.yml (#158).
 on:
-  push:
-    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
     paths:
