@@ -2,7 +2,8 @@
 //
 // `FakeServer` answers like a RESO server over an in-memory resource: it understands the
 // filter shapes this crate emits, orders by (timestamp, key), caps `$top`, and can drop
-// `@odata.nextLink`, ignore `$orderby` or ignore `$filter`.
+// `@odata.nextLink`, ignore `$orderby` or ignore `$filter`. Like Spark (#200), it can refuse
+// `ListingKey gt` and print timestamps to the whole second.
 
 use std::sync::{Arc, Mutex};
 
@@ -20,7 +21,20 @@ struct FakeServer {
     next_links: bool,
     ignore_orderby: bool,
     ignore_filter: bool,
+    /// Answer a filter that compares keys with 400, as Spark does
+    refuse_key_gt: bool,
+    /// Print timestamps without their fraction, as Spark does; filters still see the fraction
+    print_seconds: bool,
     urls: Arc<Mutex<Vec<String>>>,
+}
+
+/// A timestamp with a fraction always (`...:00Z` -> `...:00.000Z`), so text order is time order
+fn norm(ts: &str) -> String {
+    if ts.contains('.') {
+        ts.to_string()
+    } else {
+        ts.replacen('Z', ".000Z", 1)
+    }
 }
 
 fn param(req: &Request, name: &str) -> Option<String> {
@@ -47,12 +61,27 @@ impl Respond for FakeServer {
         if !self.ignore_orderby {
             rows.sort();
         }
+        let filter = param(req, "$filter");
+        if self.refuse_key_gt
+            && filter
+                .as_deref()
+                .is_some_and(|f| f.contains("ListingKey gt"))
+        {
+            return ResponseTemplate::new(400).set_body_json(json!({"error": {"code": "400",
+                "message": "The syntax of your _filter parameter is invalid or a field does not exist."}}));
+        }
         if !self.ignore_filter {
-            if let Some(f) = param(req, "$filter") {
-                let ts = token_after(&f, "ModificationTimestamp gt ").unwrap();
+            if let Some(f) = filter {
+                let (ts, ge) = match token_after(&f, "ModificationTimestamp gt ") {
+                    Some(ts) => (norm(&ts), false),
+                    None => (
+                        norm(&token_after(&f, "ModificationTimestamp ge ").unwrap()),
+                        true,
+                    ),
+                };
                 match token_after(&f, "ListingKey gt ") {
-                    Some(key) => rows.retain(|(t, k)| *t > ts || (*t == ts && *k > key)),
-                    None => rows.retain(|(t, _)| *t > ts),
+                    Some(key) => rows.retain(|(t, k)| norm(t) > ts || (norm(t) == ts && *k > key)),
+                    None => rows.retain(|(t, _)| norm(t) > ts || (ge && norm(t) == ts)),
                 }
             }
         }
@@ -63,7 +92,14 @@ impl Respond for FakeServer {
             .iter()
             .skip(skip)
             .take(size)
-            .map(|(t, k)| json!({"ListingKey": k, "ModificationTimestamp": t}))
+            .map(|(t, k)| {
+                let t = if self.print_seconds {
+                    format!("{}Z", &t[..19])
+                } else {
+                    t.clone()
+                };
+                json!({"ListingKey": k, "ModificationTimestamp": t})
+            })
             .collect();
         let mut body = json!({ "value": page });
         if self.next_links && skip + size < rows.len() {
@@ -108,6 +144,8 @@ fn fake(data: Vec<(String, String)>, cap: usize) -> FakeServer {
         next_links: true,
         ignore_orderby: false,
         ignore_filter: false,
+        refuse_key_gt: false,
+        print_seconds: false,
         urls: Arc::default(),
     }
 }
@@ -337,16 +375,151 @@ async fn bad_timestamp_or_missing_key_is_a_parse_error() {
 }
 
 #[tokio::test]
-async fn checkpoint_record_returned_again_is_out_of_order() {
+async fn checkpoint_record_returned_again_is_dropped_and_the_run_ends() {
     let (_s, client) = serving(json!([
         {"ListingKey": "A", "ModificationTimestamp": "2026-01-01T00:00:00Z"}
     ]))
     .await;
     let checkpoint = Checkpoint::new("2026-01-01T00:00:00Z", json!("A"));
-    let err = pull(&client, spec().from_checkpoint(checkpoint))
+    let keys = pull(&client, spec().from_checkpoint(checkpoint))
         .await
-        .unwrap_err();
-    assert!(matches!(err, ResoError::OutOfOrder(_)), "{err}");
+        .unwrap();
+    assert!(keys.is_empty(), "{keys:?}");
+}
+
+fn all_keys(data: &[(String, String)]) -> Vec<String> {
+    let mut data = data.to_vec();
+    data.sort();
+    data.into_iter().map(|(_, k)| k).collect()
+}
+
+#[tokio::test]
+async fn server_refusing_key_comparison_is_asked_by_timestamp_only() {
+    // #200: Spark answers `ListingKey gt 'K'` with 400. Ties larger than a page, with next links.
+    let data = server_data(&[
+        ("2026-01-01T00:00:00.000Z", 5),
+        ("2026-01-01T00:00:01.000Z", 3),
+        ("2026-01-01T00:00:02.000Z", 1),
+    ]);
+    let mut f = fake(data.clone(), 2);
+    f.refuse_key_gt = true;
+    let urls = f.urls.clone();
+    let (_s, client) = start(f).await;
+    assert_eq!(pull(&client, spec()).await.unwrap(), all_keys(&data));
+    let urls = urls.lock().unwrap();
+    let refused = urls
+        .iter()
+        .filter(|u| u.contains("ListingKey%20gt"))
+        .count();
+    assert_eq!(
+        refused, 2,
+        "one refused re-query per walk (parsed and raw): {urls:#?}"
+    );
+    assert!(urls
+        .iter()
+        .any(|u| u.contains("ModificationTimestamp%20ge")));
+}
+
+#[tokio::test]
+async fn timestamp_only_without_next_links_reads_ties_that_fit_on_a_page() {
+    let data = server_data(&[
+        ("2026-01-01T00:00:00.000Z", 2),
+        ("2026-01-01T00:00:01.000Z", 2),
+        ("2026-01-01T00:00:02.000Z", 3),
+    ]);
+    let mut f = fake(data.clone(), 3);
+    f.refuse_key_gt = true;
+    f.next_links = false;
+    let (_s, client) = start(f).await;
+    assert_eq!(pull(&client, spec()).await.unwrap(), all_keys(&data));
+}
+
+#[tokio::test]
+async fn timestamps_printed_to_the_second_are_not_returned_twice() {
+    // #200: Spark stores microseconds but prints seconds, so `gt X` returns the records printed
+    // as X again. Before, that was an OutOfOrder error at the end of every walk.
+    let data: Vec<(String, String)> = [
+        ("2026-01-01T00:00:00.100Z", "L001"),
+        ("2026-01-01T00:00:00.200Z", "L002"),
+        ("2026-01-01T00:00:00.300Z", "L003"),
+        ("2026-01-01T00:00:01.500Z", "L004"),
+        ("2026-01-01T00:00:01.700Z", "L005"),
+    ]
+    .iter()
+    .map(|(t, k)| (t.to_string(), k.to_string()))
+    .collect();
+    for refuse_key_gt in [false, true] {
+        let mut f = fake(data.clone(), 2);
+        f.print_seconds = true;
+        f.refuse_key_gt = refuse_key_gt;
+        let (_s, client) = start(f).await;
+        assert_eq!(
+            pull(&client, spec()).await.unwrap(),
+            all_keys(&data),
+            "refuse_key_gt {refuse_key_gt}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn resume_by_timestamp_only_can_repeat_earlier_ties_but_not_the_checkpoint() {
+    // A stored checkpoint holds one key, so L001 (before it at the same timestamp) comes again.
+    let data = server_data(&[
+        ("2026-01-01T00:00:00.000Z", 3),
+        ("2026-01-01T00:00:01.000Z", 2),
+    ]);
+    let mut f = fake(data, 100);
+    f.refuse_key_gt = true;
+    let (_s, client) = start(f).await;
+    let from = Checkpoint::new("2026-01-01T00:00:00.000Z", json!("L002"));
+    let keys = pull(&client, spec().from_checkpoint(from)).await.unwrap();
+    assert_eq!(keys, ["L001", "L003", "L004", "L005"]);
+}
+
+#[tokio::test]
+async fn a_400_to_the_timestamp_only_query_too_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(400).set_body_string("bad filter"))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let client = ResoClient::with_config(ClientConfig::new(server.uri(), "t")).unwrap();
+    let from = Checkpoint::new("2026-01-01T00:00:00Z", json!("A"));
+    let mut run = client.replicate(spec().from_checkpoint(from));
+    let err = run.next_batch().await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ResoError::ODataError {
+                status_code: 400,
+                ..
+            }
+        ),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn a_400_to_the_first_request_is_not_retried() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(400).set_body_string("bad filter"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = ResoClient::with_config(ClientConfig::new(server.uri(), "t")).unwrap();
+    let err = client.replicate(spec()).next_batch().await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ResoError::ODataError {
+                status_code: 400,
+                ..
+            }
+        ),
+        "{err}"
+    );
 }
 
 #[tokio::test]

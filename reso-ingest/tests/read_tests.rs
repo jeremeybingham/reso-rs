@@ -356,7 +356,11 @@ async fn count_prints_the_number_with_the_filters() {
         param(req, "$filter").as_deref(),
         Some("(A eq 1) and (B eq 2)")
     );
-    assert_eq!(param(req, "$top").as_deref(), Some("0"));
+    assert_eq!(
+        param(req, "$top").as_deref(),
+        Some("1"),
+        "one record, not $top=0 (#200)"
+    );
     assert!(!dir.path("reso-out").exists());
 }
 

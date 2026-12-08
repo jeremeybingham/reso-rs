@@ -70,7 +70,7 @@ async fn test_execute_count_success() {
     Mock::given(method("GET"))
         .and(path("/Property"))
         .and(query_param("$count", "true"))
-        .and(query_param("$top", "0"))
+        .and(query_param("$top", "1"))
         .and(header("Authorization", "Bearer test-token"))
         .and(header("Accept", "application/json"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -95,7 +95,7 @@ async fn test_execute_count_keeps_filter() {
         .and(path("/Property"))
         .and(query_param("$filter", "City eq 'Austin'"))
         .and(query_param("$count", "true"))
-        .and(query_param("$top", "0"))
+        .and(query_param("$top", "1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "@odata.count": 7,
             "value": []
@@ -690,7 +690,7 @@ async fn test_execute_body_next_link_is_absolute_with_skip() {
 
 #[tokio::test]
 async fn test_execute_count_only_with_top_zero() {
-    // Some servers have no /$count route; $count=true&$top=0 is the portable count-only query.
+    // Some servers have no /$count route; $count=true&$top=0 asks for the count alone.
     let mock_server = MockServer::start().await;
 
     Mock::given(method("GET"))

@@ -242,7 +242,7 @@ impl RecordWriter for CheckingWriter<'_> {
 
 /// Compare `written` records of a full load with the server's own count
 ///
-/// Asks `$count=true&$top=0` (with `filter`, the one the pull used) and returns a warning when the
+/// Asks `$count=true&$top=1` (with `filter`, the one the pull used) and returns a warning when the
 /// numbers differ. `None` when they match, or when the server gives no count (many do not): that
 /// is not a finding. Only meaningful after a pull from the beginning that finished without error.
 pub async fn count_warning(
@@ -289,8 +289,7 @@ pub(crate) async fn server_count(
     let Some(key) = key else {
         return client.execute_count(&query.count().build()?).await;
     };
-    // A count-only query takes no `$select`, so this is a page with its count. One record, not
-    // `$top=0`: a server may read that as no limit and send them all (Spark does).
+    // A count-only query takes no `$select`, so this is a page of one record with its count.
     let page = client
         .execute_page(&query.select(&[key]).top(1).with_count().build()?)
         .await?;

@@ -30,6 +30,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `reso-ingest`: `AccessEntry` has a new field `query` (the request of a `query` or `get` line; absent from other
   lines). Code that builds an `AccessEntry` with a struct literal sets it to `None` (#188).
+- Count-only queries (`QueryBuilder::count`, `ResoClient::execute_count`, and so `reso-ingest count`, the count check
+  and backfill progress) send `$count=true&$top=1` instead of `$top=0`: Spark reads `$top=0` as no limit and sends
+  every record (#200).
+
+### Fixed
+
+- Standard replication (`ReplicationRun`), found on the Spark Platform demo server (#200):
+  - A server that answers the checkpoint re-query `(TS gt X or (TS eq X and Key gt K))` with 400 is asked `TS ge X`
+    for the rest of the run; before, the resource ended FAILED after its pages were written, and every resume failed.
+  - Records returned again at the checkpoint's timestamp are dropped instead of failing the run with `OutOfOrder`.
+    Spark prints whole seconds but stores microseconds, so `TS gt X` sends the records printed as `X` again.
+  - A run resumed from a stored checkpoint on such a server can return records that share the checkpoint's timestamp
+    and come before its key a second time; within one run nothing is repeated.
 
 ## [0.4.0] - 2026-11-26
 

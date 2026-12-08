@@ -271,7 +271,7 @@ written against Bridge Interactive's `actris_ref` dataset, and the project has n
 | `test_metadata` | Fetching `$metadata` |
 | `analyze_property_fields`, `analyze_active_listings` | Field fill rates and summary statistics over 200 active listings |
 | `test_actris_ref` | A tour of Bridge's reference dataset |
-| `test_count_only`, `test_apply`, `test_expand` | `execute_count` (`$count=true&$top=0`), `$apply` and `$expand`, which need server support |
+| `test_count_only`, `test_apply`, `test_expand` | `execute_count` (`$count=true&$top=1`), `$apply` and `$expand`, which need server support |
 | `test_replication`, `test_pagination_nextlink` | Bridge's `/replication` endpoint (vendor mode) |
 
 To run against RESO's reference server started locally (see

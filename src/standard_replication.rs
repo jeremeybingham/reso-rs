@@ -21,6 +21,20 @@
 //! (timestamp, key). The key therefore has to be a field the server can order and compare;
 //! the caller names it (`ListingKey`, `MemberKey`, ...).
 //!
+//! The run also remembers the keys it returned at the checkpoint's timestamp and drops them
+//! when a re-query sends them again. That covers two server habits (#200):
+//!
+//! - **Keys that cannot be compared:** a server that answers the key form with `400 Bad
+//!   Request` (Spark refuses `ListingKey gt 'K'`) is asked `TS ge X` instead for the rest of the
+//!   run, and the records already returned are dropped. A server that sends no next link and
+//!   holds more records at one timestamp than fit on a page can then end the run early; one
+//!   that sends next links (Spark does) is read to the end.
+//! - **Timestamps printed coarser than stored:** Spark stores microseconds but prints whole
+//!   seconds, so `TS gt X` returns the records printed as `X` again.
+//!
+//! A run resumed from a stored [`Checkpoint`] knows only its key, so on such a server it can
+//! return records that share the checkpoint's timestamp a second time.
+//!
 //! # Server behaviour handled
 //!
 //! - **Next link in the body:** followed as given.
@@ -35,11 +49,12 @@
 //! Not confirmed against a real MLS: the crate's tests use invented data and a mock server (#32).
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt;
 
 use serde_json::value::RawValue;
 use serde_json::Value as JsonValue;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::client::ResoClient;
 use crate::error::{ResoError, Result};
@@ -176,7 +191,9 @@ impl StandardReplication {
     }
 
     /// Path and query for the first request, or for a re-query from `checkpoint`
-    fn path_and_query(&self, checkpoint: Option<&Checkpoint>) -> String {
+    ///
+    /// `timestamp_only` asks `TS ge X` instead of comparing keys, for servers that refuse that.
+    fn path_and_query(&self, checkpoint: Option<&Checkpoint>, timestamp_only: bool) -> String {
         let ts = &self.timestamp_field;
         let key = &self.key_field;
 
@@ -186,6 +203,7 @@ impl StandardReplication {
         }
         if let Some(cp) = checkpoint {
             filters.push(match &cp.key {
+                Some(_) if timestamp_only => format!("{ts} ge {}", cp.timestamp),
                 Some(k) => {
                     let k = odata_literal(k);
                     format!(
@@ -253,6 +271,12 @@ pub struct ReplicationRun<'a> {
     newest: Option<(i64, u32)>,
     next_link: Option<String>,
     done: bool,
+    /// The timestamp of the last records returned, and those records' keys as JSON text: a
+    /// re-query may send them again, and they are dropped (#200)
+    seen_at: Option<(i64, u32)>,
+    seen_keys: HashSet<String>,
+    /// The server refused the key comparison, so re-queries ask `TS ge X` (#200)
+    timestamp_only: bool,
 }
 
 /// The key of one record as the order check reads it: a parsed value or the record's text
@@ -262,6 +286,16 @@ enum KeyRef<'r> {
 }
 
 impl KeyRef<'_> {
+    /// The key as compact JSON text, the same whichever way the server escaped it
+    fn canonical(&self) -> Option<String> {
+        match self {
+            KeyRef::Value(v) => Some(v.to_string()),
+            KeyRef::Raw(r) => serde_json::from_str::<JsonValue>(r.get())
+                .ok()
+                .map(|v| v.to_string()),
+        }
+    }
+
     fn to_value(&self) -> Result<JsonValue> {
         match self {
             KeyRef::Value(v) => Ok((*v).clone()),
@@ -287,6 +321,12 @@ impl ResoClient {
         let newest = checkpoint
             .as_ref()
             .and_then(|c| parse_timestamp(&c.timestamp));
+        let seen_keys = checkpoint
+            .as_ref()
+            .and_then(|c| c.key.as_ref())
+            .map(JsonValue::to_string)
+            .into_iter()
+            .collect();
         ReplicationRun {
             client: self,
             spec,
@@ -294,6 +334,9 @@ impl ResoClient {
             newest,
             next_link: None,
             done: false,
+            seen_at: newest,
+            seen_keys,
+            timestamp_only: false,
         }
     }
 }
@@ -353,16 +396,41 @@ impl ReplicationRun<'_> {
         let ts_field = self.spec.timestamp_field.clone();
         let key_field = self.spec.key_field.clone();
         while !self.done {
-            let url = match self.next_link.take() {
-                Some(link) => link,
-                None => self
-                    .client
-                    .build_url(&self.spec.path_and_query(self.checkpoint.as_ref())),
+            let (url, requery) = match self.next_link.take() {
+                Some(link) => (link, false),
+                None => {
+                    let path = self
+                        .spec
+                        .path_and_query(self.checkpoint.as_ref(), self.timestamp_only);
+                    (self.client.build_url(&path), true)
+                }
             };
-            let (page, mut raw) = if keep_raw {
-                self.client.fetch_page_raw(&url).await?
+            let fetched = if keep_raw {
+                self.client.fetch_page_raw(&url).await
             } else {
-                (self.client.fetch_page(&url).await?, RawRecords::default())
+                self.client
+                    .fetch_page(&url)
+                    .await
+                    .map(|page| (page, RawRecords::default()))
+            };
+            let (mut page, mut raw) = match fetched {
+                Err(ResoError::ODataError {
+                    status_code: 400,
+                    message,
+                }) if requery
+                    && !self.timestamp_only
+                    && self.checkpoint.as_ref().is_some_and(|c| c.key.is_some()) =>
+                {
+                    warn!(
+                        resource = %self.spec.resource,
+                        error = %message,
+                        "the server refused the re-query by key; asking by timestamp only and \
+                         dropping records already returned"
+                    );
+                    self.timestamp_only = true;
+                    continue;
+                }
+                other => other?,
             };
 
             if page.next_link.as_deref() == Some(page.url.as_str()) {
@@ -372,6 +440,31 @@ impl ReplicationRun<'_> {
                 )));
             }
             self.next_link = page.next_link.clone();
+
+            let repeats = if keep_raw {
+                self.repeats(raw.iter().map(|t| fields_of_text(t, &ts_field, &key_field)))
+            } else {
+                self.repeats(
+                    page.records
+                        .iter()
+                        .map(|r| fields_of_value(r, &ts_field, &key_field)),
+                )
+            };
+            if !repeats.is_empty() {
+                debug!(
+                    "dropping {} records returned again after the checkpoint",
+                    repeats.len()
+                );
+                if keep_raw {
+                    raw.remove(&repeats);
+                } else {
+                    let mut i = 0;
+                    page.records.retain(|_| {
+                        i += 1;
+                        repeats.binary_search(&(i - 1)).is_err()
+                    });
+                }
+            }
 
             let len = if keep_raw {
                 raw.len()
@@ -413,6 +506,34 @@ impl ReplicationRun<'_> {
         Ok(None)
     }
 
+    /// Indexes (ascending) of the records at the start of a page that were returned before: at
+    /// the timestamp of the last records returned, with one of their keys
+    ///
+    /// Stops at the first record that is newer, or that cannot be read (the order check reports
+    /// that one).
+    fn repeats<'r>(
+        &self,
+        records: impl Iterator<Item = Result<(Cow<'r, str>, KeyRef<'r>)>>,
+    ) -> Vec<usize> {
+        let Some(seen_at) = self.seen_at.filter(|_| !self.seen_keys.is_empty()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (i, record) in records.enumerate() {
+            let Ok((ts_text, key)) = record else { break };
+            match parse_timestamp(&ts_text) {
+                Some(ts) if ts == seen_at => {
+                    if key.canonical().is_some_and(|k| self.seen_keys.contains(&k)) {
+                        out.push(i);
+                    }
+                }
+                Some(ts) if ts < seen_at => continue,
+                _ => break,
+            }
+        }
+        out
+    }
+
     /// Check a page's order and move the checkpoint to its last record
     ///
     /// `records` gives each record's timestamp text and key, or the error for a record without
@@ -423,9 +544,8 @@ impl ReplicationRun<'_> {
     ) -> Result<()> {
         let ts_field = &self.spec.timestamp_field;
         let key_field = &self.spec.key_field;
-        let start_key = self.checkpoint.as_ref().and_then(|c| c.key.clone());
-        let start_ts = self.checkpoint.as_ref().map(|c| c.timestamp.clone());
-
+        // The keys of the page's last records that share one timestamp
+        let mut tail: Vec<KeyRef<'r>> = Vec::new();
         let mut last: Option<(Cow<'r, str>, KeyRef<'r>)> = None;
         for record in records {
             let (ts_text, key) = record?;
@@ -443,20 +563,26 @@ impl ReplicationRun<'_> {
                     )));
                 }
             }
-            // A page that starts at the checkpoint itself would loop forever.
-            if start_ts.as_deref() == Some(&*ts_text)
-                && start_key.is_some()
-                && start_key == Some(key.to_value()?)
-            {
-                return Err(ResoError::OutOfOrder(format!(
-                    "{key_field} {key} at {ts_text} was returned again after the checkpoint"
-                )));
+            if let Some((_, prev)) = last.take() {
+                tail.push(prev);
+            }
+            if self.newest != Some(ts) {
+                tail.clear();
             }
             self.newest = Some(ts);
             last = Some((ts_text, key));
         }
 
         if let Some((timestamp, key)) = last {
+            let ts = self.newest;
+            if self.seen_at != ts {
+                self.seen_at = ts;
+                self.seen_keys.clear();
+            }
+            for k in tail.iter().chain(std::iter::once(&key)) {
+                self.seen_keys
+                    .insert(k.canonical().ok_or_else(|| no_key(key_field))?);
+            }
             self.checkpoint = Some(Checkpoint {
                 timestamp: timestamp.into_owned(),
                 key: Some(key.to_value()?),
@@ -587,7 +713,7 @@ mod tests {
     fn first_request_orders_by_timestamp_and_key() {
         let q = StandardReplication::new("Property", "ListingKey")
             .page_size(500)
-            .path_and_query(None);
+            .path_and_query(None, false);
         assert_eq!(
             q,
             "Property?$orderby=ModificationTimestamp%2CListingKey&$top=500"
@@ -597,7 +723,7 @@ mod tests {
     #[test]
     fn resume_filter_is_strict_on_timestamp_and_key() {
         let cp = Checkpoint::new("2026-01-01T00:00:00.000Z", json!("L'1"));
-        let q = StandardReplication::new("Property", "ListingKey").path_and_query(Some(&cp));
+        let q = StandardReplication::new("Property", "ListingKey").path_and_query(Some(&cp), false);
         let filter = urlencoding::decode(
             q.split('&')
                 .next()
@@ -614,11 +740,23 @@ mod tests {
     }
 
     #[test]
+    fn timestamp_only_requery_uses_ge() {
+        let cp = Checkpoint::new("2026-01-01T00:00:00Z", json!("L1"));
+        let q = StandardReplication::new("Property", "ListingKey").path_and_query(Some(&cp), true);
+        assert!(
+            q.starts_with(
+                "Property?$filter=ModificationTimestamp%20ge%202026-01-01T00%3A00%3A00Z&"
+            ),
+            "{q}"
+        );
+    }
+
+    #[test]
     fn numeric_key_is_not_quoted_and_user_filter_is_combined() {
         let cp = Checkpoint::new("2026-01-01T00:00:00Z", json!(42));
         let q = StandardReplication::new("Member", "MemberKey")
             .filter("MemberStatus eq 'Active'")
-            .path_and_query(Some(&cp));
+            .path_and_query(Some(&cp), false);
         let decoded = urlencoding::decode(&q).unwrap();
         assert!(decoded.contains("(MemberStatus eq 'Active') and (ModificationTimestamp gt"));
         assert!(decoded.contains("MemberKey gt 42))"));
@@ -627,7 +765,7 @@ mod tests {
     #[test]
     fn timestamp_only_checkpoint_uses_gt() {
         let q = StandardReplication::new("Property", "ListingKey")
-            .path_and_query(Some(&Checkpoint::at("2026-01-01T00:00:00Z")));
+            .path_and_query(Some(&Checkpoint::at("2026-01-01T00:00:00Z")), false);
         assert!(urlencoding::decode(&q)
             .unwrap()
             .contains("$filter=ModificationTimestamp gt 2026-01-01T00:00:00Z&"));
@@ -637,7 +775,7 @@ mod tests {
     fn select_gains_key_and_timestamp() {
         let q = StandardReplication::new("Property", "ListingKey")
             .select(&["City", "ListingKey"])
-            .path_and_query(None);
+            .path_and_query(None, false);
         assert!(urlencoding::decode(&q)
             .unwrap()
             .contains("$select=City,ListingKey,ModificationTimestamp"));
@@ -650,11 +788,11 @@ mod tests {
             .expand(&["Media", "Rooms"])
             .page_size(1000);
         assert_eq!(
-            spec.path_and_query(None),
+            spec.path_and_query(None, false),
             "Property?$filter=%28OriginatingSystemName%20eq%20%27mls%27%29\
              &$orderby=ModificationTimestamp%2CListingKey&$expand=Media%2CRooms&$top=1000"
         );
-        let requery = spec.path_and_query(Some(&Checkpoint::at("2026-01-01T00:00:00Z")));
+        let requery = spec.path_and_query(Some(&Checkpoint::at("2026-01-01T00:00:00Z")), false);
         let decoded = urlencoding::decode(&requery).unwrap();
         assert!(decoded
             .contains("$filter=(OriginatingSystemName eq 'mls') and ModificationTimestamp gt"));
@@ -665,7 +803,7 @@ mod tests {
     fn empty_expand_sends_nothing() {
         let q = StandardReplication::new("Property", "ListingKey")
             .expand(&[])
-            .path_and_query(None);
+            .path_and_query(None, false);
         assert!(!q.contains("$expand"));
     }
 
