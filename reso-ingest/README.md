@@ -260,7 +260,7 @@ exclude = ["ExpirationDate"]              # every other property $metadata decla
 (Parquet columns left out stay null). Changing the list does not fetch records already synced again; `--start-over`
 does.
 
-- The key, `ModificationTimestamp`, `deletes.flag_field` (when the resource has it) and the `expand` names are always
+- The key, the timestamp field, `deletes.flag_field` (when the resource has it) and the `expand` names are always
   in the `$select`; `exclude` may not name them (`expand` names are not checked).
 - A name `$metadata` does not declare for the resource fails that resource, before any request for it.
 - `exclude` follows `$metadata`, so a field the server adds later is picked up; `select` does not.
@@ -274,6 +274,25 @@ does.
 work may be refusing a field: try `query --resource R --select <key> --top 1`.
 
 Unconfirmed against a licensed feed (#32).
+
+### Fields `$metadata` does not declare
+
+`sync` decides from `$metadata` whether a resource can be synced: it needs a single-field key and
+`ModificationTimestamp`. Some servers declare less than they send (the Spark Platform demo server declares only the key
+for `Member` and `Office`), and such a resource is skipped. Name the field to sync by:
+
+```toml
+[server.resources.Member]
+timestamp = "ModificationTimestamp"
+```
+
+- The setting is trusted: it is not checked against `$metadata`, and a record without the field fails the resource.
+- It is the field of `$filter`, `$orderby`, checkpoints and backfill windows, so it may also name another timestamp.
+  Changing it on a feed that has a checkpoint needs `--start-over`.
+- `discover --starter` prints the setting when the record it reads has `ModificationTimestamp` and `$metadata` does not.
+- `select` and `exclude` work from `$metadata`, so on such a resource they leave out every undeclared field (except the
+  timestamp).
+- Parquet output keeps the undeclared fields in its `extra` column.
 
 ## Backfill
 
@@ -648,7 +667,8 @@ options, not `--config`.
 **Onboarding a server.** Write a draft with the new server's `name`, `base_url` and `[server.auth]` (and `filter` or
 `dataset_id` if the vendor needs them), export its secrets, and run `discover --config draft.toml --starter`. It reads
 `$metadata` and one record of each resource (`$top=1&$count=true`) with those credentials, then prints a starter block:
-an `include` list of the resources that are readable and have a `ModificationTimestamp`, and a comment per resource with
+an `include` list of the resources that are readable and have a `ModificationTimestamp` (when only the record has it,
+not `$metadata`, with the [`timestamp` setting](#fields-metadata-does-not-declare) printed too), and a comment per resource with
 its key and record count or why it was left out (for example a 403 for a resource the licence does not cover). Exit `1`
 when `$metadata` cannot be read or no resource is readable. Servers do not publish their rate limits in a standard way,
 so the block leaves `[server.limits]` for the vendor's numbers; copy the draft's `[server.auth]` table into it (secrets
@@ -797,9 +817,14 @@ reso-ingest sync --config servers.toml --format parquet   # built with --feature
 Columns are the four tags, `fetched_at` (UTC timestamp in milliseconds), `event`, `key` (delete events) and a `record` struct with one
 field per `$metadata` property: strings, booleans, integers, doubles, `Date32`, UTC millisecond timestamps, lists for
 collections. Decimals become doubles; enum, complex and unknown types become text (a number in a text column keeps the
-server's text, `1.50`). Properties missing from `$metadata`
-are dropped, except navigation properties named in `expand`, which are kept as JSON text. Columns left out by
-`select` or `exclude` are null. A Parquet file is readable only once finished, so `sync` keeps one file open across pages and saves a checkpoint only
+server's text, `1.50`). Navigation properties named in `expand` are columns of JSON text. Columns left out by
+`select` or `exclude` are null.
+
+Properties the server sends that `$metadata` does not declare go into the `extra` column, next to `record`: the text of
+one JSON object, such as `{"MemberFirstName":"Ada"}`, or null when there are none (and on delete events). Every file has
+the column. OData annotations (names with `@`) are not kept.
+
+A Parquet file is readable only once finished, so `sync` keeps one file open across pages and saves a checkpoint only
 when the file holding its rows is finished (at `--max-file-mb` or the end of the resource). A run that dies mid-file leaves
 a `.part` file and resumes from the last finished file, so those pages are fetched again (at-least-once).
 
@@ -837,7 +862,7 @@ COPY (
   SELECT * EXCLUDE (k, ts)
   FROM (
     SELECT *, coalesce(record.ListingKey, key) AS k, record.ModificationTimestamp AS ts
-    FROM read_parquet('reso-out/source=*/resource=Property/date=*/*.parquet', hive_partitioning = false)
+    FROM read_parquet('reso-out/source=*/resource=Property/date=*/*.parquet', hive_partitioning = false, union_by_name = true)
   )
   QUALIFY row_number() OVER (PARTITION BY source, k ORDER BY fetched_at DESC, ts DESC NULLS LAST) = 1
       AND event IS NULL   -- drop keys whose latest event is a delete; remove this line to keep the delete events
@@ -848,6 +873,7 @@ It writes `compacted/source=…/resource=…/data_N.parquet`, a new tree: check 
 the manifests. Compact while no `sync` writes to the resource, or only files older than the newest run, so no file is
 removed before it is merged. The same query reads NDJSON output with `read_json('reso-out/*.Property.*.ndjson')`.
 The recipe was checked with DuckDB 1.5 on files the writer made; it is not run in CI.
+`union_by_name` lets files written before the `extra` column, or before `$metadata` changed, be read with newer ones.
 
 ## Load test
 
@@ -863,7 +889,7 @@ a deprecation ([STABILITY.md](https://github.com/jeremeybingham/reso-rs/blob/mai
 line and configuration file are what the deprecation policy covers.
 
 - Configuration: `Config` (`parse`, `from_path` for a file or a directory), `ServerConfig` (with `filter_for`,
-  `expand_for`, `select_for`, `page_size_for`, `client_config`), `ResourceConfig`, `AuthConfig`, `SecretSource`, `DeletesConfig`,
+  `expand_for`, `select_for`, `timestamp_for`, `page_size_for`, `client_config`), `ResourceConfig`, `AuthConfig`, `SecretSource`, `DeletesConfig`,
   `LimitsConfig`, `MediaConfig`, `NetworkConfig`, `BackfillConfig`; `ClientHandle` rebuilds a server's client when its
   secrets change.
 - Running: `run_servers` (one task per server, capped), `sync_resource` and `pull_resource` (one resource into a

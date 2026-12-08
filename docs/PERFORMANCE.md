@@ -212,6 +212,20 @@ runs interleaved, sync child only; every run's rows were read back and checked:
 - Unconfirmed against a real server (#32). A vendor whose records carry objects in declared text columns (complex
   types) gets no saving: those resources take the old path after the first batch.
 
+## The `extra` column (2026-12-08, #199)
+
+To fill `extra`, the Parquet text path reads each record's member names once more before the arrow-json decoder does.
+`clean` scenario, `--format parquet`, `profiling` profile, /dev/shm, three interleaved runs each (the first of each
+"before" set was a cold outlier and is left out), no undeclared fields in the records:
+
+| Records | Child wall s, before and after | Child CPU s (user + sys), before and after |
+|---|---|---|
+| 200000, ten fields | 0.90 to 0.91, 1.01 to 1.03 | 0.56 to 0.57, 0.67 to 0.69 |
+| 20000, reference seed (wide) | 2.76 to 2.77, 3.42 to 3.50 | 2.67 to 2.68, 3.33 to 3.41 |
+
+About 12% and 25% more wall time against a local fake server; against a real server the network dominates. Not
+optimized: it is the price of not dropping fields.
+
 ## Parquet, buckets and quiet runs (2026-11-26)
 
 The load test can now pass `sync` options (`--sync-args`): `--format parquet`, and an S3 or GCS bucket, with the

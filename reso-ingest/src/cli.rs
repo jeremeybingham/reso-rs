@@ -1610,20 +1610,21 @@ pub(crate) async fn sync_server_with(
                 format!("##progress step={}/{total} label={label}", i + 1),
             );
 
-            let Some(plan) = plan_resource(&metadata, resource) else {
+            let timestamp = server.timestamp_for(resource);
+            let Some(plan) = plan_resource(&server, &metadata, resource) else {
                 span.in_scope(|| {
-                    tracing::info!("skipped: no single key or no {TIMESTAMP_FIELD}");
+                    tracing::info!("skipped: no single key or no {timestamp}");
                 });
                 send(
                     &tx,
-                    format!("[{label}] skipped: no single key or no {TIMESTAMP_FIELD}"),
+                    format!("[{label}] skipped: no single key or no {timestamp}"),
                 );
                 if explicit {
                     let mut entry = failed_entry(
                         &name,
                         resource,
                         &format!(
-                            "cannot sync: needs a single-field key and a {TIMESTAMP_FIELD} property"
+                            "cannot sync: needs a single-field key and a {timestamp} property"
                         ),
                     );
                     audit(&mut entry, None);
@@ -1723,14 +1724,15 @@ pub(crate) async fn sync_server_with(
                     options
                         .backfill
                         .as_ref()
-                        .and_then(|w| w.filter(TIMESTAMP_FIELD)),
+                        .and_then(|w| w.filter(timestamp)),
                 );
                 // A backfill window keeps its own checkpoint
                 let store = match &options.backfill {
                     Some(w) => store_main.scoped(&w.checkpoint_suffix()),
                     None => store_main.clone(),
                 };
-                let mut spec = StandardReplication::new(resource, &plan.key);
+                let mut spec =
+                    StandardReplication::new(resource, &plan.key).timestamp_field(timestamp);
                 if let Some(n) = server.page_size_for(resource) {
                     spec = spec.page_size(n);
                 }
@@ -1763,7 +1765,7 @@ pub(crate) async fn sync_server_with(
                             if !options.start_over {
                                 filters.push(backfill::after_checkpoint(
                                     cp,
-                                    TIMESTAMP_FIELD,
+                                    timestamp,
                                     &plan.key,
                                 ));
                             }
@@ -2223,14 +2225,25 @@ struct Plan {
     key: String,
 }
 
-/// The key to order ties by, when the resource can be synced incrementally
-fn plan_resource(metadata: &Metadata, resource: &str) -> Option<Plan> {
+/// The key to order ties by, when the resource can be synced incrementally: it has a single key,
+/// and `$metadata` declares `ModificationTimestamp` or the configuration names the field
+fn plan_resource(server: &ServerConfig, metadata: &Metadata, resource: &str) -> Option<Plan> {
     let ty = metadata.resource(resource)?;
     let [key] = ty.key.as_slice() else {
         return None;
     };
-    ty.property(TIMESTAMP_FIELD)?;
+    if !has_override(server, resource) {
+        ty.property(TIMESTAMP_FIELD)?;
+    }
     Some(Plan { key: key.clone() })
+}
+
+/// Whether the configuration names the resource's timestamp field
+fn has_override(server: &ServerConfig, resource: &str) -> bool {
+    server
+        .resources
+        .get(resource)
+        .is_some_and(|r| r.timestamp.is_some())
 }
 
 fn failed_entry(server: &str, resource: &str, error: &str) -> ResourceEntry {
@@ -2495,8 +2508,11 @@ async fn discover(args: Args, fields: bool, out: &mut dyn Write, err: &mut dyn W
 struct Probe {
     name: String,
     key: Vec<String>,
-    /// The resource has a `ModificationTimestamp`, so it can be synced incrementally
+    /// `$metadata` declares `ModificationTimestamp`, so it can be synced incrementally
     incremental: bool,
+    /// The field to print as `timestamp` in the resource's table: the configured one, or
+    /// `ModificationTimestamp` when only the record read has it
+    timestamp: Option<String>,
     /// `Ok(record count, when the server gave one)` or why the read failed
     read: Result<Option<u64>, String>,
 }
@@ -2539,18 +2555,31 @@ async fn onboard(args: Args, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                             Ok(q) => client
                                 .execute_page(&q)
                                 .await
-                                .map(|page| page.count)
+                                .map(|page| {
+                                    let sent = page
+                                        .records
+                                        .first()
+                                        .is_some_and(|r| r.get(TIMESTAMP_FIELD).is_some());
+                                    (page.count, sent)
+                                })
                                 .map_err(|e| e.to_string()),
                             Err(e) => Err(e.to_string()),
                         }
                     }
                     Err(e) => Err(e),
                 };
+                let incremental = ty.is_some_and(|t| t.property(TIMESTAMP_FIELD).is_some());
+                let sent = matches!(&read, Ok((_, true)));
+                let configured = server
+                    .resources
+                    .get(&name)
+                    .and_then(|r| r.timestamp.clone());
                 probes.push(Probe {
+                    timestamp: configured
+                        .or_else(|| (!incremental && sent).then(|| TIMESTAMP_FIELD.to_string())),
                     key: ty.map(|t| t.key.clone()).unwrap_or_default(),
-                    incremental: ty
-                        .is_some_and(|t| t.properties.iter().any(|p| p.name == TIMESTAMP_FIELD)),
-                    read,
+                    incremental,
+                    read: read.map(|(count, _)| count),
                     name,
                 });
             }
@@ -2602,7 +2631,7 @@ fn starter_block(server: &ServerConfig, probes: &[Probe]) -> String {
     }
     let include: Vec<String> = probes
         .iter()
-        .filter(|p| p.read.is_ok() && p.incremental)
+        .filter(|p| p.read.is_ok() && (p.incremental || p.timestamp.is_some()))
         .map(|p| quote(&p.name))
         .collect();
     if include.is_empty() {
@@ -2619,13 +2648,31 @@ fn starter_block(server: &ServerConfig, probes: &[Probe]) -> String {
         };
         let note = match &p.read {
             Err(e) => format!("left out, not readable: {e}"),
-            Ok(_) if !p.incremental => {
+            Ok(_) if !p.incremental && p.timestamp.is_none() => {
                 format!("left out, no {TIMESTAMP_FIELD} to sync from")
             }
             Ok(Some(n)) => format!("{n} records"),
             Ok(None) => "record count not given".to_string(),
         };
         text.push_str(&format!("# {}: {key}; {note}\n", p.name));
+    }
+    for p in probes.iter().filter(|p| p.read.is_ok()) {
+        let Some(field) = &p.timestamp else {
+            continue;
+        };
+        if !p.incremental && field == TIMESTAMP_FIELD {
+            text.push_str(&format!(
+                "\n# $metadata does not declare {field} for {}, but a record has it\n",
+                p.name
+            ));
+        } else {
+            text.push('\n');
+        }
+        text.push_str(&format!(
+            "[server.resources.{}]\ntimestamp = {}\n",
+            p.name,
+            quote(field)
+        ));
     }
     text.push_str("\n[server.limits]\n# per_second = 2\n# per_hour = 5000\n# per_day = 40000\n\n");
     text
