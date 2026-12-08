@@ -20,8 +20,8 @@ use tracing::Instrument;
 use crate::audit::{credential_id, AccessEntry, AccessLog};
 use crate::backfill::{self, BackfillEntry, BackfillWindow, ProgressWriter};
 use crate::checkpoint::CheckpointStore;
-use crate::checks::{count_warning, CheckingWriter, SchemaSnapshot};
-use crate::config::{Config, ServerConfig};
+use crate::checks::{count_warning_selecting, CheckingWriter, SchemaSnapshot};
+use crate::config::{Config, ServerConfig, TIMESTAMP_FIELD};
 use crate::deletes::{reconcile_deletes, DeleteTarget, EventFeed, FlagDeleteWriter};
 use crate::error::IngestError;
 use crate::lease::{live_leases, Lease, LeaseHolder, LeaseOutcome};
@@ -46,7 +46,6 @@ use crate::webhook::{post_summary, run_summary};
 
 mod read;
 
-const TIMESTAMP_FIELD: &str = "ModificationTimestamp";
 const DEFAULT_OUT: &str = "reso-out";
 const DEFAULT_MAX_FILE_MB: u64 = 256;
 
@@ -1632,6 +1631,19 @@ pub(crate) async fn sync_server_with(
                 }
                 continue;
             };
+            // Checked against $metadata before anything is asked of the server for this resource
+            let select = match server.select_for(resource, &metadata) {
+                Ok(s) => s,
+                Err(e) => {
+                    span.in_scope(|| tracing::warn!(error = %e, "bad field list"));
+                    send(&tx, format!("[{label}] FAILED: {e}"));
+                    let mut entry = failed_entry(&name, resource, &e);
+                    audit(&mut entry, None);
+                    entries.push(entry);
+                    continue;
+                }
+            };
+            let count_key = select.as_ref().map(|_| plan.key.as_str());
 
             if i > 0 {
                 backfills = apply_rate_share(handle, &server, &options, &tx).await;
@@ -1733,6 +1745,10 @@ pub(crate) async fn sync_server_with(
                 if !expand.is_empty() {
                     spec = spec.expand(&expand);
                 }
+                if let Some(fields) = &select {
+                    let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+                    spec = spec.select(&fields);
+                }
                 // A full load when there is no checkpoint to start from
                 let saved = store.load(&name, resource).await;
                 let full_load = options.start_over || matches!(saved, Ok(None) | Err(_));
@@ -1752,7 +1768,7 @@ pub(crate) async fn sync_server_with(
                                 ));
                             }
                         }
-                        let remaining = backfill::count(&client, resource, &filters)
+                        let remaining = backfill::count(&client, resource, &filters, count_key)
                             .instrument(span.clone())
                             .await;
                         let rate_percent = handle.rate_percent();
@@ -1823,7 +1839,7 @@ pub(crate) async fn sync_server_with(
                     // A full load should hold what the server counts (servers without $count are skipped)
                     let written = entry.records;
                     entry.warnings.extend(
-                        count_warning(&client, resource, filter.as_deref(), written)
+                        count_warning_selecting(&client, resource, filter.as_deref(), count_key, written)
                             .instrument(span.clone())
                             .await,
                     );
@@ -2512,13 +2528,23 @@ async fn onboard(args: Args, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 if let Some(filter) = server.filter_for(&name) {
                     query = query.filter(filter);
                 }
-                let read = match query.build() {
-                    Ok(q) => client
-                        .execute_page(&q)
-                        .await
-                        .map(|page| page.count)
-                        .map_err(|e| e.to_string()),
-                    Err(e) => Err(e.to_string()),
+                // Probe with the configured field list: a server may refuse the read without it
+                let read = match server.select_for(&name, &metadata) {
+                    Ok(select) => {
+                        if let Some(fields) = &select {
+                            let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+                            query = query.select(&fields);
+                        }
+                        match query.build() {
+                            Ok(q) => client
+                                .execute_page(&q)
+                                .await
+                                .map(|page| page.count)
+                                .map_err(|e| e.to_string()),
+                            Err(e) => Err(e.to_string()),
+                        }
+                    }
+                    Err(e) => Err(e),
                 };
                 probes.push(Probe {
                     key: ty.map(|t| t.key.clone()).unwrap_or_default(),

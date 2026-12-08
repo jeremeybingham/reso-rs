@@ -213,8 +213,8 @@ webhook does not use these settings; it honours the proxy variables.
 
 Some servers need a filter on every request or serve related records only inline. `filter` on a server is added (by
 `and`) to every query sent to it: sync pulls, and the key pulls and lookups of `--deletes` (not the `EntityEvent`
-query). `[server.resources.<Name>]` adds a filter, an `expand` list and a `page_size` for one resource; `expand` goes on
-sync pulls only. For example, from MLS Grid's public documentation (not yet tried against it,
+query). `[server.resources.<Name>]` adds a filter, an `expand` list, a `page_size` and a field list (see
+[Selecting fields](#selecting-fields)) for one resource; `expand` goes on sync pulls only. For example, from MLS Grid's public documentation (not yet tried against it,
 [#32](https://github.com/jeremeybingham/reso-rs/issues/32)):
 
 ```toml
@@ -243,6 +243,37 @@ record, untouched; they carry no flag and get no events, so a consumer replaces 
 a new copy of the parent.
 
 To download the files of expanded `Media` arrays, use `sync --media` (see [Media files](#media-files)).
+
+### Selecting fields
+
+Without a setting, `sync` sends no `$select` and the server returns whatever fields it likes. Some servers refuse that
+when a key may not read one of them: the Spark Platform demo key answers every such `Property` request with `503`
+because of `ExpirationDate`. Name the field to leave out, or the fields wanted:
+
+```toml
+[server.resources.Property]
+exclude = ["ExpirationDate"]              # every other property $metadata declares
+# select = ["ListPrice", "City"]          # or only these; set one of the two
+```
+
+**This changes what is stored**: records are written as the server sends them, but it sends only the fields asked for
+(Parquet columns left out stay null). Changing the list does not fetch records already synced again; `--start-over`
+does.
+
+- The key, `ModificationTimestamp`, `deletes.flag_field` (when the resource has it) and the `expand` names are always
+  in the `$select`; `exclude` may not name them (`expand` names are not checked).
+- A name `$metadata` does not declare for the resource fails that resource, before any request for it.
+- `exclude` follows `$metadata`, so a field the server adds later is picked up; `select` does not.
+- It applies to sync and backfill pulls and `discover --starter`'s probe. Their counts then
+  select the key, with `$top=1` rather than `$top=0`. The key pulls of `--deletes` select only the key, as always. `query` and `get` take their own
+  `--select`.
+- `sync --media` reads fields of the `Media` records: do not leave out the ones it needs (see
+  [Media files](#media-files)).
+
+`503` stays retryable, since it is how servers usually throttle. A resource whose every page answers `503` while others
+work may be refusing a field: try `query --resource R --select <key> --top 1`.
+
+Unconfirmed against a licensed feed (#32).
 
 ## Backfill
 
@@ -767,7 +798,8 @@ Columns are the four tags, `fetched_at` (UTC timestamp in milliseconds), `event`
 field per `$metadata` property: strings, booleans, integers, doubles, `Date32`, UTC millisecond timestamps, lists for
 collections. Decimals become doubles; enum, complex and unknown types become text (a number in a text column keeps the
 server's text, `1.50`). Properties missing from `$metadata`
-are dropped, except navigation properties named in `expand`, which are kept as JSON text. A Parquet file is readable only once finished, so `sync` keeps one file open across pages and saves a checkpoint only
+are dropped, except navigation properties named in `expand`, which are kept as JSON text. Columns left out by
+`select` or `exclude` are null. A Parquet file is readable only once finished, so `sync` keeps one file open across pages and saves a checkpoint only
 when the file holding its rows is finished (at `--max-file-mb` or the end of the resource). A run that dies mid-file leaves
 a `.part` file and resumes from the last finished file, so those pages are fetched again (at-least-once).
 
@@ -831,7 +863,7 @@ a deprecation ([STABILITY.md](https://github.com/jeremeybingham/reso-rs/blob/mai
 line and configuration file are what the deprecation policy covers.
 
 - Configuration: `Config` (`parse`, `from_path` for a file or a directory), `ServerConfig` (with `filter_for`,
-  `expand_for`, `page_size_for`, `client_config`), `ResourceConfig`, `AuthConfig`, `SecretSource`, `DeletesConfig`,
+  `expand_for`, `select_for`, `page_size_for`, `client_config`), `ResourceConfig`, `AuthConfig`, `SecretSource`, `DeletesConfig`,
   `LimitsConfig`, `MediaConfig`, `NetworkConfig`, `BackfillConfig`; `ClientHandle` rebuilds a server's client when its
   secrets change.
 - Running: `run_servers` (one task per server, capped), `sync_resource` and `pull_resource` (one resource into a

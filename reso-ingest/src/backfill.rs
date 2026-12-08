@@ -18,11 +18,12 @@
 
 use std::time::{Duration, Instant};
 
-use reso_client::{Checkpoint, QueryBuilder, RawRecords, ResoClient};
+use reso_client::{Checkpoint, RawRecords, ResoClient};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::checks::server_count;
 use crate::error::IngestError;
 use crate::manifest::FileEntry;
 use crate::metrics::parse_rfc3339;
@@ -150,14 +151,15 @@ pub(crate) fn after_checkpoint(cp: &Checkpoint, timestamp_field: &str, key_field
 
 /// The server's count of `resource` records matching `filters` (joined by `and`), or `None` when it
 /// gives none
-pub(crate) async fn count(client: &ResoClient, resource: &str, filters: &[String]) -> Option<u64> {
-    let mut query = QueryBuilder::new(resource);
-    if !filters.is_empty() {
-        let joined: Vec<String> = filters.iter().map(|f| format!("({f})")).collect();
-        query = query.filter(joined.join(" and "));
-    }
-    let query = query.count().build().ok()?;
-    match client.execute_count(&query).await {
+pub(crate) async fn count(
+    client: &ResoClient,
+    resource: &str,
+    filters: &[String],
+    key: Option<&str>,
+) -> Option<u64> {
+    let joined: Vec<String> = filters.iter().map(|f| format!("({f})")).collect();
+    let filter = (!joined.is_empty()).then(|| joined.join(" and "));
+    match server_count(client, resource, filter.as_deref(), key).await {
         Ok(n) => Some(n),
         Err(e) => {
             tracing::info!(resource, error = %e, "no server count: backfill progress without a total");
