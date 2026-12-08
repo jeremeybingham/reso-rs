@@ -1,5 +1,8 @@
 //! Parquet output: the same tagged rows as the NDJSON files, typed from `$metadata`
 
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,7 +14,9 @@ use parquet::arrow::ArrowWriter;
 use parquet::basic::Compression;
 use parquet::file::properties::WriterProperties;
 use reso_client::{EntityType, RawRecords};
-use serde::Serialize;
+use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use serde_json::Value;
 
 use crate::error::IngestError;
@@ -61,9 +66,11 @@ pub fn arrow_type(odata_type: &str) -> DataType {
 /// The file schema for a resource
 ///
 /// Columns: `source`, `resource`, `fetched_at` (timestamp), `run_id`, `event` (null for a record,
-/// `"delete"` for a delete event), `key` (the deleted key as text; null for a record) and `record`,
-/// a struct with one nullable field per property of `entity` (null for a delete event).
-/// Properties the server sends that `$metadata` does not declare are not kept.
+/// `"delete"` for a delete event), `key` (the deleted key as text; null for a record), `record`,
+/// a struct with one nullable field per property of `entity` (null for a delete event), and
+/// `extra`, the properties the server sends that `$metadata` does not declare, as the text of one
+/// JSON object (null when there are none). OData annotations (names with `@`) are not properties
+/// and are not kept.
 pub fn schema_for(entity: &EntityType) -> SchemaRef {
     schema_from(&record_types(entity))
 }
@@ -94,6 +101,7 @@ fn schema_from(record_types: &[(String, DataType)]) -> SchemaRef {
         Field::new("event", DataType::Utf8, true),
         Field::new("key", DataType::Utf8, true),
         Field::new("record", DataType::Struct(Fields::from(fields)), true),
+        Field::new("extra", DataType::Utf8, true),
     ]))
 }
 
@@ -106,6 +114,7 @@ struct Row<'a> {
     event: Option<&'static str>,
     key: Option<&'a Value>,
     record: Option<Value>,
+    extra: Option<String>,
 }
 
 /// The tags of a record row, without the record (for rows built from record text)
@@ -128,6 +137,53 @@ fn conform(value: &mut Value, ty: &DataType) {
         }
         _ => {}
     }
+}
+
+/// Whether a record member without a column goes into `extra` (annotations do not)
+fn is_extra(name: &str, columns: &HashSet<String>) -> bool {
+    !name.contains('@') && !columns.contains(name)
+}
+
+fn column_names(record_types: &[(String, DataType)]) -> HashSet<String> {
+    record_types.iter().map(|(name, _)| name.clone()).collect()
+}
+
+/// A member name, borrowed from the record text unless it has escapes
+#[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+struct Name<'a>(#[serde(borrow)] Cow<'a, str>);
+
+/// Picks the `extra` members out of a record's text, keeping each value as sent
+struct ExtraMembers<'c>(&'c HashSet<String>);
+
+impl<'de> Visitor<'de> for ExtraMembers<'_> {
+    type Value = BTreeMap<Name<'de>, &'de RawValue>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut extra = BTreeMap::new();
+        while let Some(name) = map.next_key::<Name<'de>>()? {
+            if is_extra(&name.0, self.0) {
+                extra.insert(name, map.next_value()?);
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(extra)
+    }
+}
+
+/// The `extra` text of one record's text; the outer `None` when it is not a JSON object
+fn extra_of_text(text: &str, columns: &HashSet<String>) -> Option<Option<String>> {
+    let extra = serde_json::Deserializer::from_str(text)
+        .deserialize_map(ExtraMembers(columns))
+        .ok()?;
+    if extra.is_empty() {
+        return Some(None);
+    }
+    serde_json::to_string(&extra).ok().map(Some)
 }
 
 /// An open file and the decoder that turns JSON rows into Arrow batches
@@ -177,6 +233,8 @@ pub struct ParquetWriter {
     max_file_bytes: u64,
     schema: SchemaRef,
     record_types: Vec<(String, DataType)>,
+    /// The names in `record_types`; every other member of a record goes into `extra`
+    columns: HashSet<String>,
     current: Option<Open>,
     files: Vec<FileEntry>,
     sink: Option<Arc<dyn FileSink>>,
@@ -210,6 +268,7 @@ impl ParquetWriter {
             max_file_bytes,
             schema: schema_for(entity),
             record_types: record_types(entity),
+            columns: column_names(&record_types(entity)),
             current: None,
             files: Vec::new(),
             sink: None,
@@ -242,7 +301,7 @@ impl ParquetWriter {
     /// Keep these expanded navigation properties (`$expand`) as columns of JSON text
     ///
     /// `$metadata` declares them as navigation properties, not properties, so without this the
-    /// related records a server sends inline (for example `Media` inside `Property`) are not kept.
+    /// related records a server sends inline (for example `Media` inside `Property`) go into `extra`.
     /// Call before the first row; a name that is already a column is left as it is.
     pub fn with_expanded(mut self, names: &[String]) -> Self {
         for name in names {
@@ -253,6 +312,7 @@ impl ParquetWriter {
             }
         }
         self.schema = schema_from(&self.record_types);
+        self.columns = column_names(&self.record_types);
         self
     }
 
@@ -358,7 +418,15 @@ impl ParquetWriter {
                 batches.extend(decoder.flush().ok()?);
             }
             let before = decoder.len();
-            for piece in [prefix.as_slice(), text.as_bytes(), b"}"] {
+            let extra = match extra_of_text(text, &self.columns)? {
+                Some(extra) => {
+                    let mut piece = b",\"extra\":".to_vec();
+                    serde_json::to_writer(&mut piece, &extra).ok()?;
+                    piece
+                }
+                None => Vec::new(),
+            };
+            for piece in [prefix.as_slice(), text.as_bytes(), &extra, b"}"] {
                 if decoder.decode(piece).ok()? != piece.len() {
                     return None;
                 }
@@ -454,6 +522,19 @@ impl ParquetWriter {
         }
         record
     }
+
+    /// The `extra` text of a parsed record
+    fn extra_value(&self, record: &Value) -> Option<String> {
+        let extra: BTreeMap<&String, &Value> = record
+            .as_object()?
+            .iter()
+            .filter(|(name, _)| is_extra(name, &self.columns))
+            .collect();
+        if extra.is_empty() {
+            return None;
+        }
+        serde_json::to_string(&extra).ok()
+    }
 }
 
 impl RecordWriter for ParquetWriter {
@@ -468,6 +549,7 @@ impl RecordWriter for ParquetWriter {
                 event: None,
                 key: None,
                 record: Some(self.record_value(r)),
+                extra: self.extra_value(r),
             })
             .collect();
         let batch = self.encode(&rows)?;
@@ -506,6 +588,7 @@ impl RecordWriter for ParquetWriter {
                 event: Some("delete"),
                 key: Some(k),
                 record: None,
+                extra: None,
             })
             .collect();
         let batch = self.encode(&rows)?;
@@ -552,7 +635,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let mut w = writer(&dir);
         let at = "2026-11-24T10:00:05Z";
-        // Unknown members (objects too) and annotations are skipped on the text path
+        // Unknown members (objects too, for `extra`) and annotations stay on the text path
         let fits = RawRecords::from_texts([
             r#"{"ListingKey":"A","Bedrooms":2,"Appliances":["Oven"],"@odata.etag":"x","U":{"a":[1]}}"#,
         ]);

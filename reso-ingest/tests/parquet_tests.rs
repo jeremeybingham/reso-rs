@@ -495,3 +495,41 @@ fn record_text_keeps_a_number_in_a_text_column_as_sent() {
     assert_eq!(rows[0]["record"]["ListingKey"], "1.50");
     assert_eq!(rows[0]["record"]["ListPrice"], 1.5);
 }
+
+/// Fields `$metadata` does not declare are kept as one JSON object in `extra` (#199), the same on
+/// the text path and the parsed path
+#[test]
+fn undeclared_fields_go_into_extra() {
+    let texts = [
+        r#"{"ListingKey":"A1","Zip":"00001","@odata.id":"x","Agent":{"Name":"é \"A\""},"Tags":[1,null],"Gone":null}"#,
+        r#"{"ListingKey":"A2","Bedrooms":2,"Media@odata.count":0}"#,
+    ];
+    let raw = RawRecords::from_texts(texts);
+    let parsed = raw.values().unwrap();
+    let at = "2026-11-24T10:00:05Z";
+    let from_text = rows_after("extra-text", |w| w.write_raw_batch(&raw, at).unwrap());
+    let from_values = rows_after("extra-values", |w| w.write_batch(&parsed, at).unwrap());
+    for rows in [&from_text, &from_values] {
+        let extra: Value = serde_json::from_str(rows[0]["extra"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            extra,
+            json!({"Zip": "00001", "Agent": {"Name": "é \"A\""}, "Tags": [1, null], "Gone": null})
+        );
+        assert_eq!(rows[0]["record"]["ListingKey"], "A1");
+        // Nothing undeclared: null, which the JSON writer leaves out
+        assert!(rows[1].get("extra").is_none(), "{}", rows[1]);
+    }
+    assert_eq!(from_text, from_values);
+
+    // Delete events have no `extra`; an expanded name is its own column, not part of it
+    let dir = TempDir::new("extra-expanded");
+    let mut w = writer(&dir, 1 << 30).with_expanded(&["Media".to_string()]);
+    w.write_batch(&[json!({"ListingKey": "A1", "Media": [], "Zip": 1})], at)
+        .unwrap();
+    w.write_deletes(&[json!("A9")], at).unwrap();
+    let files = w.finish().unwrap();
+    let rows = read_rows(&dir.0.join(&files[0].name));
+    assert_eq!(rows[0]["record"]["Media"], "[]");
+    assert_eq!(rows[0]["extra"], r#"{"Zip":1}"#);
+    assert!(rows[1].get("extra").is_none(), "{}", rows[1]);
+}

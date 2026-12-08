@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `reso-ingest`: `timestamp` in `[server.resources.<Name>]` names the field `sync` orders and filters by, and is trusted
+  when `$metadata` does not declare it; `discover --starter` prints it when a record has `ModificationTimestamp` and
+  `$metadata` does not (found on the Spark Platform demo server, whose `Member` and `Office` declare only their key).
+  `ServerConfig::timestamp_for` gives the field. `ResourceConfig` has one more field (#199).
+- `reso-ingest` Parquet output: an `extra` column holds the properties `$metadata` does not declare as a JSON object
+  (text); before, they were dropped. Every file has the column, so files of earlier versions have a different schema
+  (DuckDB: `union_by_name = true`) (#199).
 - `reso-ingest`: `select` and `exclude` in `[server.resources.<Name>]` send `$select` on sync and backfill pulls, for
   servers that refuse a request implying a field the key may not read (found on the Spark Platform demo server).
   `ServerConfig::select_for` gives the list. `ResourceConfig` has the two new fields: code that builds one with a struct

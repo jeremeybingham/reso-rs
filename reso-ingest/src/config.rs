@@ -49,6 +49,9 @@ const DEFAULT_TIMEOUT_SECS: u64 = 30;
 /// exclude = ["ExpirationDate"]        # fields not to ask for (or `select = [...]`)
 /// page_size = 1000
 ///
+/// [server.resources.Member]
+/// timestamp = "ModificationTimestamp"  # sync by this field though `$metadata` omits it
+///
 /// [server.auth]
 /// type = "client_credentials"
 /// token_url = "https://auth.example/token"
@@ -333,7 +336,7 @@ pub struct ResourceConfig {
     #[serde(default)]
     pub expand: Vec<String>,
     /// Fields to ask for on sync pulls (`$select`); empty means no `$select`. The key,
-    /// `ModificationTimestamp`, `deletes.flag_field` and the `expand` names are added. Only the
+    /// timestamp field, `deletes.flag_field` and the `expand` names are added. Only the
     /// fields sent are stored.
     #[serde(default)]
     pub select: Vec<String>,
@@ -342,6 +345,12 @@ pub struct ResourceConfig {
     /// together with `select`.
     #[serde(default)]
     pub exclude: Vec<String>,
+    /// The field `sync` orders and filters this resource by, trusted even when `$metadata` does
+    /// not declare it (default: `ModificationTimestamp`, which must be declared). For a server
+    /// whose records carry fields its `$metadata` leaves out. Changing it on a feed that has a
+    /// checkpoint needs `--start-over`.
+    #[serde(default)]
+    pub timestamp: Option<String>,
     /// `$top` for this resource; overrides the server's `page_size` (servers may allow fewer
     /// records per page with `$expand`)
     #[serde(default)]
@@ -976,6 +985,11 @@ impl ServerConfig {
             {
                 return Err(format!("resources.{name}.filter must not be empty"));
             }
+            if resource.timestamp.as_deref().is_some_and(|t| {
+                t.is_empty() || !t.chars().all(|c| c.is_alphanumeric() || c == '_')
+            }) {
+                return Err(format!("resources.{name}.timestamp must be a field name"));
+            }
             if resource.expand.iter().any(|e| e.trim().is_empty()) {
                 return Err(format!("resources.{name}.expand has an empty name"));
             }
@@ -1059,11 +1073,20 @@ impl ServerConfig {
             .map_or(&[], |r| r.expand.as_slice())
     }
 
+    /// The field a sync of `resource` orders and filters by: its `timestamp` setting, else
+    /// `ModificationTimestamp`
+    pub fn timestamp_for(&self, resource: &str) -> &str {
+        self.resources
+            .get(resource)
+            .and_then(|r| r.timestamp.as_deref())
+            .unwrap_or(TIMESTAMP_FIELD)
+    }
+
     /// The `$select` list for a sync of `resource`, from its `select` or `exclude` setting;
     /// `None` when it has neither
     ///
-    /// The list always holds the key, `ModificationTimestamp`, `deletes.flag_field` (when the
-    /// resource declares it) and the names in `expand`.
+    /// The list always holds the key, the [timestamp field](Self::timestamp_for),
+    /// `deletes.flag_field` (when the resource declares it) and the names in `expand`.
     ///
     /// # Errors
     ///
@@ -1106,7 +1129,7 @@ impl ServerConfig {
             ));
         }
         let mut needed: Vec<&str> = ty.key.iter().map(String::as_str).collect();
-        needed.push(TIMESTAMP_FIELD);
+        needed.push(self.timestamp_for(resource));
         needed.extend(
             self.deletes
                 .flag_field
