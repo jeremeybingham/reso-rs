@@ -527,7 +527,7 @@ pub enum Format {
     /// One tagged JSON line per record
     #[default]
     Ndjson,
-    /// Typed columns from `$metadata`; with --deletes or checkpoints this makes one file per page
+    /// Typed columns from `$metadata`; a checkpoint is saved only once the file holding its rows is finished
     #[cfg(feature = "parquet")]
     Parquet,
 }
