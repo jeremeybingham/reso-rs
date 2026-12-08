@@ -191,7 +191,7 @@
 //! # Server support
 //!
 //! `$count`, `$expand`, `$apply` and the paths servers accept vary. Tests run against mock
-//! servers and RESO's reference server; vendor servers are not yet confirmed (the checks planned
+//! servers and RESO's reference server; no licensed vendor feed is confirmed yet (the checks planned
 //! for 0.5.0 are in [#76](https://github.com/jeremeybingham/reso-rs/issues/76), and which servers
 //! have been checked is in `docs/COMPATIBILITY.md`).
 //!

@@ -73,6 +73,7 @@ is not found.
   or a `jq` summary over printing records.
 - A resource whose every page answers `503` may be refusing a field: `[server.resources.R] exclude = ["Field"]` (or
   `select`) in the configuration makes `sync` ask without it. `query` needs its own `--select`.
+- `query` ignores `page_size`: if the server answers `400` about `$top`, pass `--top` at or under its cap.
 - A resource `sync` skips for "no ModificationTimestamp" may only be missing it from `$metadata`: check one record
   (`query --select ModificationTimestamp --top 1`), then `[server.resources.R] timestamp = "ModificationTimestamp"`.
   Parquet keeps undeclared fields as JSON text in the `extra` column.

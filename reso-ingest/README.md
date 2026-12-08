@@ -5,8 +5,9 @@ them current with incremental runs, records deletes, and downloads the photos an
 point at. Built on [`reso-client`](../README.md).
 
 > **Status (0.4.0, first published release):** built and tested against mock servers and RESO's reference server run
-> locally; **not yet run against a vendor server**
-> ([#32](https://github.com/jeremeybingham/reso-rs/issues/32),
+> locally; partly checked with a Spark Platform demo key
+> ([compatibility](https://github.com/jeremeybingham/reso-rs/blob/main/docs/COMPATIBILITY.md)), **not yet run with a
+> licensed vendor feed** ([#32](https://github.com/jeremeybingham/reso-rs/issues/32),
 > [#76](https://github.com/jeremeybingham/reso-rs/issues/76)). Expect changes to options, configuration and output in
 > 0.5.0, after that check; renamed options and settings follow the
 > [deprecation policy](https://github.com/jeremeybingham/reso-rs/blob/main/docs/STABILITY.md#deprecation-policy).
@@ -76,7 +77,9 @@ network options, for scripts and agents (#188). They are read only: no data file
 - `query --server S --resource R [--filter F] [--select A,B] [--orderby "A desc"] [--expand E] [--top N]` prints the
   records as NDJSON, one per line. The server's configured filters (`filter`, `[server.resources.R] filter`) are
   joined to `--filter` with `and`. It follows `@odata.nextLink` up to `--max-rows` (default 100): it asks for one row
-  more than that, and when more records match it prints the first `--max-rows` and says so on stderr.
+  more than that, and when more records match it prints the first `--max-rows` and says so on stderr. It does not use
+  the configured `page_size`: where the server refuses a large `$top` (the Spark demo key takes 25 at most), pass
+  `--top 25`.
 - `count --server S --resource R [--filter F]` prints the server's count (`$count=true&$top=1`, with the configured
   filters). Needs a server that supports `$count`.
 - `get --server S --resource R --key K [--select] [--expand]` prints one record (`R('K')`) as JSON; exit code `1` when
@@ -381,7 +384,8 @@ In `--out` (default `reso-out`):
   numbers.)
 - `manifest.<run>.json`: counts, files, checkpoints and errors for the run.
 - `audit/access.ndjson`: the access log (#93), one line per resource pull, appended at the end of each resource step of
-  `sync` and of each `serve` feed sync, also when the pull failed (and one per `query` or `get`, see
+  `sync` and of each `serve` feed sync, also when the pull failed. A process that is killed outright (`kill -9`) leaves
+  no line and no manifest for the step it was in, though records already written stay on disk. (Also one per `query` or `get`, see
   [Ad-hoc reads](#ad-hoc-reads)):
 
   ```json
@@ -727,7 +731,8 @@ run`/`docker stop`; the systemd unit is checked with `systemd-analyze verify` on
 On SIGTERM or Ctrl-C a `sync` stops asking for pages. A page request still in flight is dropped (its records were never
 written, so the next run fetches that page again); everything already written is flushed and checkpointed. Resources
 not yet started are left out, the manifest and the summary say `interrupted`, the webhook summary has `"interrupted":
-true`, and the exit code is `3`. Nothing is lost or repeated: the next `sync` continues from the checkpoints. A second
+true`, and the exit code is `3`. Nothing is lost: the next `sync` continues from the checkpoints. On a server
+that refuses the tie-break by key (the Spark Platform), it sends the records of the checkpoint's second again. A second
 signal exits at once with code `130`, with no manifest. In a container, give the stop a grace period longer than one
 page request (`docker stop -t`, Kubernetes `terminationGracePeriodSeconds`). `media` does not handle signals yet.
 
@@ -802,7 +807,7 @@ the run ends once the queue is empty:
 - Delete events and deleted parents do not remove files during `sync --media`; `reso-ingest media` applies delete events
   of the top-level `Media` resource. `reso-ingest media` still reads only top-level `Media` data files.
 
-Not yet checked against a vendor file host
+Checked against one vendor file host, the Spark Platform demo's (unsigned URLs, a few files). Not checked
 ([#32](https://github.com/jeremeybingham/reso-rs/issues/32)): signed URLs that expire before the run reaches them
 (they fail with 403 until the next `sync` brings a fresh URL), vendor media limits, and real volumes.
 
