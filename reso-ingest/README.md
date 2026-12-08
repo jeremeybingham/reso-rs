@@ -260,8 +260,9 @@ exclude = ["ExpirationDate"]              # every other property $metadata decla
 (Parquet columns left out stay null). Changing the list does not fetch records already synced again; `--start-over`
 does.
 
-- The key, the timestamp field, `deletes.flag_field` (when the resource has it) and the `expand` names are always
-  in the `$select`; `exclude` may not name them (`expand` names are not checked).
+- The key, the timestamp field and `deletes.flag_field` (when the resource has it) are always in the `$select`;
+  `exclude` may not name them. The `expand` names are not added: `$expand` brings them anyway, and Spark refuses them
+  there.
 - A name `$metadata` does not declare for the resource fails that resource, before any request for it.
 - `exclude` follows `$metadata`, so a field the server adds later is picked up; `select` does not.
 - It applies to sync and backfill pulls and `discover --starter`'s probe. Their counts then

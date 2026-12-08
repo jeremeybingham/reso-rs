@@ -441,8 +441,9 @@ impl QueryBuilder {
     /// reducing the number of API calls needed. Common examples include expanding
     /// ListOffice or ListAgent for Property resources.
     ///
-    /// **Note:** When using `$select`, you must include the expanded field names
-    /// in the select list, otherwise the expansion will be ignored.
+    /// **Note:** Servers differ on whether `$select` must also name the expanded
+    /// fields. The RESO reference server returns them either way; the Spark Platform
+    /// answers `400` when a navigation property is in `$select`.
     ///
     /// # Examples
     ///
@@ -458,7 +459,7 @@ impl QueryBuilder {
     ///     .expand(&["ListOffice", "ListAgent"])
     ///     .build()?;
     ///
-    /// // When using select, include expanded fields
+    /// // For a server that wants expanded fields named in `$select` too
     /// let query = QueryBuilder::new("Property")
     ///     .select(&["ListingKey", "City", "ListPrice", "ListOffice", "ListAgent"])
     ///     .expand(&["ListOffice", "ListAgent"])
