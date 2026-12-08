@@ -28,6 +28,8 @@ exclude = ["OpenHouse"]                      # wins over include
 # [server.resources.Property]
 # filter = "PropertyType eq 'Residential'"   # ANDed with the server filter
 # expand = ["Media"]                         # $expand on sync pulls
+# exclude = ["ExpirationDate"]               # ask for every $metadata field but these (a server refusing one)
+# select = ["ListPrice", "City"]             # or only these (not both); key and ModificationTimestamp are added
 # page_size = 1000                           # overrides the server's
 # interval = "2m"                            # `serve` only: how often to sync this resource
 # paused = true                              # leave this resource out

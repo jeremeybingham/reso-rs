@@ -71,6 +71,8 @@ is not found.
   configured credentials, rate limits and network options. Following rule 2: always `--select` the fields the
   question needs, keep `--max-rows` small (default 100; stderr says when more records match), and prefer `count`
   or a `jq` summary over printing records.
+- A resource whose every page answers `503` may be refusing a field: `[server.resources.R] exclude = ["Field"]` (or
+  `select`) in the configuration makes `sync` ask without it. `query` needs its own `--select`.
 - Filters: `query` and `count` join the server's configured `filter` to `--filter` with `and`, so they see what the
   feed sees; `get` takes no `$filter`, so configured filters do not apply to it.
 - Audit: `query` and `get` add a line to the access log in `--out` (default `reso-out/audit/access.ndjson`), like a

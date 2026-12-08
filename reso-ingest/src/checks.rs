@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use reso_client::{Metadata, QueryBuilder, RawRecords, ResoClient};
+use reso_client::{Metadata, QueryBuilder, RawRecords, ResoClient, ResoError};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::Value;
@@ -251,12 +251,18 @@ pub async fn count_warning(
     filter: Option<&str>,
     written: u64,
 ) -> Option<String> {
-    let mut query = QueryBuilder::new(resource);
-    if let Some(f) = filter {
-        query = query.filter(f);
-    }
-    let query = query.count().build().ok()?;
-    let count = match client.execute_count(&query).await {
+    count_warning_selecting(client, resource, filter, None, written).await
+}
+
+/// [`count_warning`] for a resource pulled with a `$select`, whose count asks for `key` only
+pub(crate) async fn count_warning_selecting(
+    client: &ResoClient,
+    resource: &str,
+    filter: Option<&str>,
+    key: Option<&str>,
+    written: u64,
+) -> Option<String> {
+    let count = match server_count(client, resource, filter, key).await {
         Ok(n) => n,
         Err(e) => {
             tracing::debug!(resource, error = %e, "no server count to compare with");
@@ -264,6 +270,32 @@ pub async fn count_warning(
         }
     };
     (count != written).then(|| format!("{written} records written but the server counts {count}"))
+}
+
+/// The server's count of `resource` records matching `filter`
+///
+/// `key` is given when the configuration selects fields: a server that refuses some field also
+/// refuses a count that names none, so the count then selects the key.
+pub(crate) async fn server_count(
+    client: &ResoClient,
+    resource: &str,
+    filter: Option<&str>,
+    key: Option<&str>,
+) -> Result<u64, ResoError> {
+    let mut query = QueryBuilder::new(resource);
+    if let Some(f) = filter {
+        query = query.filter(f);
+    }
+    let Some(key) = key else {
+        return client.execute_count(&query.count().build()?).await;
+    };
+    // A count-only query takes no `$select`, so this is a page with its count. One record, not
+    // `$top=0`: a server may read that as no limit and send them all (Spark does).
+    let page = client
+        .execute_page(&query.select(&[key]).top(1).with_count().build()?)
+        .await?;
+    page.count
+        .ok_or_else(|| ResoError::Parse("no @odata.count in response".into()))
 }
 
 #[cfg(test)]

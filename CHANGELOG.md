@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `reso-ingest`: `select` and `exclude` in `[server.resources.<Name>]` send `$select` on sync and backfill pulls, for
+  servers that refuse a request implying a field the key may not read (found on the Spark Platform demo server).
+  `ServerConfig::select_for` gives the list. `ResourceConfig` has the two new fields: code that builds one with a struct
+  literal naming every field must add them (#198).
 - `reso-ingest query`, `count` and `get`: read-only reads with a server's configured credentials, limits and filters,
   for scripts and agents; `query` prints NDJSON up to `--max-rows` (default 100); `query` and `get` log to the access
   log unless `--no-audit` (#188).

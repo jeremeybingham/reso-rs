@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use reso_client::{
-    Auth, ClientConfig, ClientCredentials, CredentialTransport, DownloadConfig, NetworkOptions,
-    RateLimit, RetryPolicy, SendToken,
+    Auth, ClientConfig, ClientCredentials, CredentialTransport, DownloadConfig, Metadata,
+    NetworkOptions, RateLimit, RetryPolicy, SendToken,
 };
 use serde::Deserialize;
 
@@ -21,6 +21,9 @@ const SECRET_KEYS: &[&str] = &[
     "secret",
     "password",
 ];
+
+/// The field incremental sync orders and filters by
+pub(crate) const TIMESTAMP_FIELD: &str = "ModificationTimestamp";
 
 const DEFAULT_MAX_CONCURRENT: usize = 4;
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
@@ -43,6 +46,7 @@ const DEFAULT_TIMEOUT_SECS: u64 = 30;
 /// [server.resources.Property]         # optional; settings for one resource
 /// filter = "PropertyType eq 'Residential'"    # ANDed with the server filter
 /// expand = ["Media"]                  # `$expand` on sync pulls
+/// exclude = ["ExpirationDate"]        # fields not to ask for (or `select = [...]`)
 /// page_size = 1000
 ///
 /// [server.auth]
@@ -328,6 +332,16 @@ pub struct ResourceConfig {
     /// Navigation properties to expand on sync pulls (`$expand`), for example `["Media"]`
     #[serde(default)]
     pub expand: Vec<String>,
+    /// Fields to ask for on sync pulls (`$select`); empty means no `$select`. The key,
+    /// `ModificationTimestamp`, `deletes.flag_field` and the `expand` names are added. Only the
+    /// fields sent are stored.
+    #[serde(default)]
+    pub select: Vec<String>,
+    /// Fields not to ask for: `sync` sends a `$select` of every other property `$metadata`
+    /// declares. For a server that refuses a request naming (or implying) some field. Not
+    /// together with `select`.
+    #[serde(default)]
+    pub exclude: Vec<String>,
     /// `$top` for this resource; overrides the server's `page_size` (servers may allow fewer
     /// records per page with `$expand`)
     #[serde(default)]
@@ -965,6 +979,17 @@ impl ServerConfig {
             if resource.expand.iter().any(|e| e.trim().is_empty()) {
                 return Err(format!("resources.{name}.expand has an empty name"));
             }
+            for (setting, fields) in [("select", &resource.select), ("exclude", &resource.exclude)]
+            {
+                if fields.iter().any(|f| f.trim().is_empty()) {
+                    return Err(format!("resources.{name}.{setting} has an empty name"));
+                }
+            }
+            if !resource.select.is_empty() && !resource.exclude.is_empty() {
+                return Err(format!(
+                    "resources.{name}: set only one of select and exclude"
+                ));
+            }
         }
         if let Some(t) = &self.media.send_token {
             if SendToken::parse(t).is_none() {
@@ -1032,6 +1057,87 @@ impl ServerConfig {
         self.resources
             .get(resource)
             .map_or(&[], |r| r.expand.as_slice())
+    }
+
+    /// The `$select` list for a sync of `resource`, from its `select` or `exclude` setting;
+    /// `None` when it has neither
+    ///
+    /// The list always holds the key, `ModificationTimestamp`, `deletes.flag_field` (when the
+    /// resource declares it) and the names in `expand`.
+    ///
+    /// # Errors
+    ///
+    /// A message when a setting names a field `$metadata` does not declare for the resource, or
+    /// `exclude` names a field the sync needs.
+    pub fn select_for(
+        &self,
+        resource: &str,
+        metadata: &Metadata,
+    ) -> Result<Option<Vec<String>>, String> {
+        let Some(own) = self
+            .resources
+            .get(resource)
+            .filter(|r| !r.select.is_empty() || !r.exclude.is_empty())
+        else {
+            return Ok(None);
+        };
+        let Some(ty) = metadata.resource(resource) else {
+            return Err(format!("$metadata does not describe {resource}"));
+        };
+        let setting = if own.select.is_empty() {
+            "exclude"
+        } else {
+            "select"
+        };
+        let named = if own.select.is_empty() {
+            &own.exclude
+        } else {
+            &own.select
+        };
+        let unknown: Vec<&str> = named
+            .iter()
+            .filter(|f| ty.property(f).is_none())
+            .map(String::as_str)
+            .collect();
+        if !unknown.is_empty() {
+            return Err(format!(
+                "resources.{resource}.{setting} names fields $metadata does not declare: {}",
+                unknown.join(", ")
+            ));
+        }
+        let mut needed: Vec<&str> = ty.key.iter().map(String::as_str).collect();
+        needed.push(TIMESTAMP_FIELD);
+        needed.extend(
+            self.deletes
+                .flag_field
+                .as_deref()
+                .filter(|f| ty.property(f).is_some()),
+        );
+        if let Some(f) = own.exclude.iter().find(|f| needed.contains(&f.as_str())) {
+            return Err(format!(
+                "resources.{resource}.exclude names {f}, which the sync needs"
+            ));
+        }
+        let mut fields: Vec<String> = if own.select.is_empty() {
+            ty.properties
+                .iter()
+                .filter(|p| !own.exclude.contains(&p.name))
+                .map(|p| p.name.clone())
+                .collect()
+        } else {
+            own.select.clone()
+        };
+        // A server may ignore `$expand` for a property the `$select` leaves out
+        let expanded = own
+            .expand
+            .iter()
+            .map(|e| e.split(['(', '/']).next().unwrap_or(e).trim());
+        for name in needed.into_iter().chain(expanded) {
+            if !fields.iter().any(|f| f == name) {
+                fields.push(name.to_owned());
+            }
+        }
+        Ok(Some(fields))
     }
 
     /// The page size for `resource`: its own, else the server's
