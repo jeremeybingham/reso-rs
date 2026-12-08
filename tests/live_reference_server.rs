@@ -135,7 +135,7 @@ async fn live_metadata_model() {
 #[tokio::test]
 #[ignore]
 async fn live_execute_count_with_and_without_filter() {
-    // #53: `$count=true&$top=0`, not `/Resource/$count` (the reference server has no such path).
+    // #53: `$count=true&$top=1`, not `/Resource/$count` (the reference server has no such path).
     let client = live_client();
     let all = QueryBuilder::new("Lookup").count().build().unwrap();
     let total = client.execute_count(&all).await.unwrap();

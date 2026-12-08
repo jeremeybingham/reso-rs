@@ -305,6 +305,16 @@ impl RawRecords {
         Ok(value)
     }
 
+    /// Leave out the records at `indexes` (ascending); the text stays, only the spans go
+    pub(crate) fn remove(&mut self, indexes: &[usize]) {
+        let mut i = 0;
+        self.spans.retain(|_| {
+            i += 1;
+            indexes.binary_search(&(i - 1)).is_err()
+        });
+        self.known = None;
+    }
+
     /// Address of the batch's text, for spans of slices of it
     pub(crate) fn text_start(&self) -> usize {
         self.text.as_ptr() as usize

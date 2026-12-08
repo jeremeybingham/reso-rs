@@ -2,7 +2,7 @@ use reso_client::{QueryBuilder, ResoClient};
 
 /// Count-only query test - demonstrates `execute_count`.
 ///
-/// `execute_count` sends `$count=true&$top=0` and reads `@odata.count`, so no
+/// `execute_count` sends `$count=true&$top=1` and reads `@odata.count`, so no
 /// records are fetched. It works on servers without a `/Resource/$count` route.
 ///
 /// Benefits:
@@ -18,7 +18,7 @@ use reso_client::{QueryBuilder, ResoClient};
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("🔢 RESO Client Count-Only Query Test\n");
-    println!("Testing execute_count ($count=true&$top=0)...\n");
+    println!("Testing execute_count ($count=true&$top=1)...\n");
 
     // Create client using environment variables
     let client = ResoClient::from_env()?;

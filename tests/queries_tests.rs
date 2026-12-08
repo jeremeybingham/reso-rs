@@ -431,7 +431,7 @@ fn test_key_access_rejects_count_only() {
 fn test_count_only_query_basic() {
     let query = QueryBuilder::new("Property").count().build().unwrap();
 
-    assert_eq!(query.to_odata_string(), "Property?$count=true&$top=0");
+    assert_eq!(query.to_odata_string(), "Property?$count=true&$top=1");
 }
 
 #[test]
@@ -444,7 +444,7 @@ fn test_count_only_query_with_filter() {
 
     let url = query.to_odata_string();
     assert!(url.starts_with("Property?$filter="));
-    assert!(url.ends_with("&$count=true&$top=0"));
+    assert!(url.ends_with("&$count=true&$top=1"));
     assert!(url.contains("$filter=City%20eq%20%27Austin%27"));
 }
 

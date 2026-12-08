@@ -126,8 +126,8 @@
 //! ```no_run
 //! # use reso_client::{ResoClient, QueryBuilder};
 //! # async fn example(client: &ResoClient) -> Result<(), Box<dyn std::error::Error>> {
-//! // A count with the records (or with .top(0) for the count alone)
-//! let query = QueryBuilder::new("Property").with_count().top(0).build()?;
+//! // A count with the records (one record here; see execute_count below)
+//! let query = QueryBuilder::new("Property").with_count().top(1).build()?;
 //! let total = client.execute(&query).await?["@odata.count"].as_u64();
 //!
 //! // What the server offers: entity sets, keys, properties, enums
@@ -139,7 +139,7 @@
 //! # }
 //! ```
 //!
-//! [`ResoClient::execute_count`] sends `$count=true&$top=0` and reads `@odata.count`, so it
+//! [`ResoClient::execute_count`] sends `$count=true&$top=1` and reads `@odata.count`, so it
 //! needs only `$count=true` support, not a `/Resource/$count` route.
 //!
 //! # File downloads

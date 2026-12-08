@@ -699,8 +699,9 @@ impl ResoClient {
 
     /// Execute a count-only query and return the count as an integer
     ///
-    /// Sends `$count=true&$top=0` (plus the query's `$filter`) on the normal resource path and
-    /// reads `@odata.count` from the JSON body, so no records are fetched. This works on
+    /// Sends `$count=true&$top=1` (plus the query's `$filter`) on the normal resource path and
+    /// reads `@odata.count` from the JSON body, so at most one record is fetched (not `$top=0`,
+    /// which some servers read as no limit and answer with every record). This works on
     /// servers that have no `/Resource/$count` route, such as the RESO reference server. The
     /// server must support `$count=true`; if it does not return `@odata.count`, a
     /// [`ResoError::Parse`] is returned.

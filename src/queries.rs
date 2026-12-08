@@ -133,13 +133,13 @@ impl Query {
         }
 
         // Count-only queries use the portable form: the resource path with only the filter,
-        // `$count=true` and `$top=0`; the count comes back as `@odata.count`.
+        // `$count=true` and `$top=1` (one record, not `$top=0`, which some servers read as no limit and answer with every record: Spark does, #200); the count comes back as `@odata.count`.
         if self.count_only {
             parts.push("?".to_string());
             if let Some(filter) = &self.filter {
                 parts.push(format!("$filter={}&", urlencoding::encode(filter)));
             }
-            parts.push("$count=true&$top=0".to_string());
+            parts.push("$count=true&$top=1".to_string());
 
             return parts.concat();
         }

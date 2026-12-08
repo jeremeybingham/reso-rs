@@ -77,7 +77,7 @@ network options, for scripts and agents (#188). They are read only: no data file
   records as NDJSON, one per line. The server's configured filters (`filter`, `[server.resources.R] filter`) are
   joined to `--filter` with `and`. It follows `@odata.nextLink` up to `--max-rows` (default 100): it asks for one row
   more than that, and when more records match it prints the first `--max-rows` and says so on stderr.
-- `count --server S --resource R [--filter F]` prints the server's count (`$count=true&$top=0`, with the configured
+- `count --server S --resource R [--filter F]` prints the server's count (`$count=true&$top=1`, with the configured
   filters). Needs a server that supports `$count`.
 - `get --server S --resource R --key K [--select] [--expand]` prints one record (`R('K')`) as JSON; exit code `1` when
   the server has none. Key access takes no `$filter`, so the configured filters do not apply.
@@ -265,7 +265,7 @@ does.
 - A name `$metadata` does not declare for the resource fails that resource, before any request for it.
 - `exclude` follows `$metadata`, so a field the server adds later is picked up; `select` does not.
 - It applies to sync and backfill pulls and `discover --starter`'s probe. Their counts then
-  select the key, with `$top=1` rather than `$top=0`. The key pulls of `--deletes` select only the key, as always. `query` and `get` take their own
+  select the key. The key pulls of `--deletes` select only the key, as always. `query` and `get` take their own
   `--select`.
 - `sync --media` reads fields of the `Media` records: do not leave out the ones it needs (see
   [Media files](#media-files)).
@@ -280,7 +280,7 @@ Unconfirmed against a licensed feed (#32).
 The first pull of a large feed can take days. `sync --backfill` runs it so that it can be watched and does not starve
 the incremental syncs of the same server:
 
-- **Progress.** At the start it asks the server how many records are left (`$count=true&$top=0` with the same filters,
+- **Progress.** At the start it asks the server how many records are left (`$count=true&$top=1` with the same filters,
   after the checkpoint when resuming) and logs `backfill: N records left`. After each page a progress line says how far
   along it is and the time left, `##progress step=1/1 label=mls/Property sub=120000/4500000 eta=3h07m`, and a
   `backfill progress` log line follows at most every 30 seconds. A server that gives no count gets `msg=N_records`
@@ -315,7 +315,7 @@ how someone hears about them.
 | Check | What it reports | Where |
 |---|---|---|
 | `$metadata` changes | Resources and fields added or removed, a field's type changed, enum members added or removed, since the previous run (a snapshot per server in `state/<server>.@schema.json`; the first run only saves it). Covers the resources the configuration allows, not only the ones a `--resource` run pulled. Lookup values that come from a `Lookup` resource are data, not `$metadata`, and are not compared. | `schema_changes` |
-| Count | On a full load (no checkpoint at the start), the records written against `$count=true&$top=0` with the same filters. A server that gives no count is skipped without a finding. | `warnings` |
+| Count | On a full load (no checkpoint at the start), the records written against `$count=true&$top=1` with the same filters. A server that gives no count is skipped without a finding. | `warnings` |
 | Repeated keys | The same key twice in one page. | `warnings` |
 | Records with no key, or a `ModificationTimestamp` older than the checkpoint or than the record before it | Not warnings: the replication stops the resource with an error (a server that ignored `$filter` or `$orderby`), as before. | `error` |
 | Delete volume | With `deletes.max_deletes` and/or `deletes.max_percent` (1 to 100, of the keys known before the pass; key comparison only) set, a `--deletes` pass that finds more writes none, saves no new state, and reports `deletes_held`. The next run finds the same deletes again; after checking the server, run `sync --deletes --allow-mass-deletes` once to write them. | `deletes_held`, `warnings` |
