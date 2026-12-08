@@ -9,7 +9,7 @@ Machine facts and standing preferences are in `~/.claude/CLAUDE.md`.
 
 - Before finishing a task run `cargo fmt`, `cargo clippy -- -D warnings` and `cargo test`; report anything that fails or
   was not run.
-- Keep `AGENTS.md` and `README.md` in step with the code: when commands, rules, layout or the roadmap change, update
+- Keep `AGENTS.md`, `docs/DEVELOPMENT.md` (full module map) and `README.md` in step with the code: when commands, rules, layout or the roadmap change, update
   them in the same change.
 - Work from the release tracker (#179) and its milestones (`0.4.0`, then `0.5.0`), one PR per issue; say in the PR body which part is unconfirmed against a
   real server (#32). Use "Part of #N" rather than a closing keyword unless the PR finishes the issue.
