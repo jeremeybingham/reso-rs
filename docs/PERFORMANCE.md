@@ -25,6 +25,19 @@ With a wrapper set, the load test's own peak RSS column measures the wrapper, so
 
 `callgrind.out.<pid>` opens in kcachegrind or qcachegrind if a GUI is wanted (not installed here).
 
+Practical notes:
+
+- At 100k records the script takes about 30 s (`PROFILE_NO_DEFAULT=1` drops the default features). Parquet:
+  `PROFILE_FEATURES=parquet scripts/profile.sh clean 100000 -- --sync-args "--format parquet"`.
+- Peak RSS under mimalloc varies 45-90 MiB from run to run: compare two builds over several interleaved runs (copy each
+  build's `target/profiling/examples/loadtest` aside and alternate them with `LOADTEST_WRAP=/usr/bin/time ...`).
+- Do not pipe `callgrind_annotate` into `head` under `set -o pipefail` (SIGPIPE, exit 141).
+- Against a bucket: `--sync-args "--s3-bucket B --s3-prefix lt/{unique} ..."` with the AWS variables set, or
+  `--gcs-bucket` with `GOOGLE_SERVICE_ACCOUNT`; build the example with `--features parquet,s3`.
+- Wide records (#163): `--seed-records seed.json [--fill-percent 40]` replays the reference server's seed
+  (`zcat seed-data/seed.json.gz`; do not commit it). Output is about 15.4 KB per record at full fill (1.5 GB per 100k),
+  so give it `--workdir /dev/shm/...`.
+
 ## Machine
 
 Intel i9-9900K, WSL2 (Ubuntu 24.04), 14 CPUs and 49 GB visible, rustc 1.100, valgrind 3.22. The fake server shares
