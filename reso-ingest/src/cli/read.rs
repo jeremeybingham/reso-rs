@@ -175,21 +175,39 @@ pub(super) async fn count(
         Ok(s) => s,
         Err(code) => return code,
     };
-    let mut builder = QueryBuilder::new(resource).count();
-    if let Some(f) = join_filters(server.filter_for(resource), filter) {
-        builder = builder.filter(f);
-    }
-    let result = match (builder.build(), client_for(&server)) {
-        (Err(e), _) => {
-            let _ = writeln!(err, "error: {e}");
-            return 2;
-        }
-        (_, Err(e)) => {
+    let client = match client_for(&server) {
+        Ok(c) => c,
+        Err(e) => {
             let _ = writeln!(err, "error: [{}] {e}", server.name);
             return 2;
         }
-        (Ok(q), Ok(client)) => client.execute_count(&q).await,
     };
+    let filter = join_filters(server.filter_for(resource), filter);
+    // A resource with a field list selects its key, like the counts of sync: a server may
+    // refuse a request that leaves the list out (#197)
+    let has_field_list = server
+        .resources
+        .get(resource)
+        .is_some_and(|r| !r.select.is_empty() || !r.exclude.is_empty());
+    let mut key = None;
+    if has_field_list {
+        let metadata = match client.fetch_metadata_model().await {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = writeln!(err, "error: [{}] {e}", server.name);
+                return 1;
+            }
+        };
+        if let Err(e) = server.select_for(resource, &metadata) {
+            let _ = writeln!(err, "error: [{}] {e}", server.name);
+            return 2;
+        }
+        key = metadata
+            .resource(resource)
+            .and_then(|ty| ty.key.first().cloned());
+    }
+    let result =
+        crate::checks::server_count(&client, resource, filter.as_deref(), key.as_deref()).await;
     match result {
         Ok(n) => {
             let _ = writeln!(out, "{n}");

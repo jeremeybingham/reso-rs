@@ -43,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `reso-ingest count` on a resource with `select` or `exclude` reads `$metadata` and selects the key, like the counts
+  of `sync`; before, it sent no `$select`, and the Spark Platform demo server answered `Property` with 503 (#197).
 - Standard replication (`ReplicationRun`), found on the Spark Platform demo server (#200):
   - A server that answers the checkpoint re-query `(TS gt X or (TS eq X and Key gt K))` with 400 is asked `TS ge X`
     for the rest of the run; before, the resource ended FAILED after its pages were written, and every resume failed.
