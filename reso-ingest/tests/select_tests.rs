@@ -207,6 +207,38 @@ async fn bad_field_lists_fail_the_resource_before_any_request() {
 }
 
 #[tokio::test]
+async fn count_selects_the_key_when_the_resource_has_a_field_list() {
+    let server = fake().await;
+    let dir = TempDir::new("count");
+    let conf = config(&dir.0, &server.uri(), "", r#"exclude = ["Secret"]"#);
+    let (code, out, err) = cli(
+        &["count", "--server", "mls", "--resource", "Property"],
+        &conf,
+        &dir.0,
+    )
+    .await;
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(out.trim(), "1");
+    assert_eq!(selects(&server).await, [Some("ListingKey".to_string())]);
+}
+
+#[tokio::test]
+async fn count_with_a_bad_field_list_fails_before_counting() {
+    let server = fake().await;
+    let dir = TempDir::new("count-bad");
+    let conf = config(&dir.0, &server.uri(), "", r#"exclude = ["Secrets"]"#);
+    let (code, out, err) = cli(
+        &["count", "--server", "mls", "--resource", "Property"],
+        &conf,
+        &dir.0,
+    )
+    .await;
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(err.contains("does not declare: Secrets"), "{err}");
+    assert!(selects(&server).await.is_empty());
+}
+
+#[tokio::test]
 async fn starter_probes_with_the_field_list() {
     let server = fake().await;
     let dir = TempDir::new("starter");

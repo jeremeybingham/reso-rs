@@ -265,7 +265,7 @@ does.
 - A name `$metadata` does not declare for the resource fails that resource, before any request for it.
 - `exclude` follows `$metadata`, so a field the server adds later is picked up; `select` does not.
 - It applies to sync and backfill pulls and `discover --starter`'s probe. Their counts then
-  select the key. The key pulls of `--deletes` select only the key, as always. `query` and `get` take their own
+  select the key, and so does `count` (which then reads `$metadata` first). The key pulls of `--deletes` select only the key, as always. `query` and `get` take their own
   `--select`.
 - `sync --media` reads fields of the `Media` records: do not leave out the ones it needs (see
   [Media files](#media-files)).
