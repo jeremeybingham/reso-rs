@@ -1367,6 +1367,8 @@ async fn sync(args: Args, out: &mut dyn Write, err: &mut dyn Write, shutdown: Sh
 
     let (tx, mut rx) = unbounded_channel::<String>();
     let task_options = Arc::clone(&options);
+    // Made before the servers run, so that `started_at` is when the run started
+    let mut manifest = RunManifest::new(&options.run_id);
     let reports = {
         let task = move |server: ServerConfig| {
             let options = Arc::clone(&task_options);
@@ -1385,7 +1387,6 @@ async fn sync(args: Args, out: &mut dyn Write, err: &mut dyn Write, shutdown: Sh
         reports
     };
 
-    let mut manifest = RunManifest::new(&options.run_id);
     manifest.interrupted = options.shutdown.is_triggered();
     let mut media_manifest = MediaManifest::new(&options.run_id);
     for report in reports {
