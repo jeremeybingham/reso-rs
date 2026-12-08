@@ -906,11 +906,11 @@ async fn sync_once(
     let (tx, rx) = unbounded_channel::<String>();
     drop(rx);
     let span = tracing::info_span!("run", run_id = %run_id);
+    let mut manifest = RunManifest::new(&run_id);
     let result = sync_server_with(client, server.clone(), Arc::clone(&sync_options), tx)
         .instrument(span)
         .await;
 
-    let mut manifest = RunManifest::new(&run_id);
     let mut media_reports = Vec::new();
     let outcome = match result {
         Err(message) => {
