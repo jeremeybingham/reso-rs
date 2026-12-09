@@ -76,13 +76,13 @@ interval = "1h"
     )
 }
 
-fn manifest(out: &Path) -> Option<Value> {
+fn manifest(out: &Path, prefix: &str) -> Option<Value> {
     let path = std::fs::read_dir(out)
         .ok()?
         .map(|e| e.unwrap().path())
         .find(|p| {
             let name = p.file_name().unwrap().to_string_lossy();
-            name.starts_with("manifest.") && name.ends_with(".json")
+            name.starts_with(prefix) && name.ends_with(".json")
         })?;
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
@@ -117,7 +117,33 @@ async fn sync_records_when_the_run_started() {
     let code = run(&args, &mut stdout, &mut stderr).await;
     assert_eq!(code, 0, "{}", String::from_utf8_lossy(&stderr));
 
-    assert_started_before_finished(&manifest(&out).unwrap());
+    assert_started_before_finished(&manifest(&out, "manifest.").unwrap());
+}
+
+#[tokio::test]
+async fn sync_media_records_when_the_run_started() {
+    std::env::set_var("TIMES_TEST_TOKEN", "t");
+    let srv = slow_server().await;
+    let dir = TempDir::new("media");
+    let conf = dir.0.join("servers.toml");
+    std::fs::write(&conf, config(&srv.uri())).unwrap();
+    let out = dir.0.join("out");
+
+    let args: Vec<String> = [
+        "sync",
+        "--media",
+        "--config",
+        conf.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]
+    .map(String::from)
+    .to_vec();
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let code = run(&args, &mut stdout, &mut stderr).await;
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&stderr));
+
+    assert_started_before_finished(&manifest(&out, "media.").unwrap());
 }
 
 #[tokio::test]
@@ -139,7 +165,7 @@ async fn serve_records_when_the_run_started() {
 
     let start = Instant::now();
     let found = loop {
-        if let Some(m) = manifest(&out) {
+        if let Some(m) = manifest(&out, "manifest.") {
             break m;
         }
         assert!(start.elapsed() < Duration::from_secs(20), "no manifest");

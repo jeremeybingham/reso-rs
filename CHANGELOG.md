@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `reso-ingest sync` and `serve`: `started_at` of the run manifest (also in the webhook body and `history`) is when the
   run started; before, the manifest was made after the run, so it matched `finished_at` (found on the Spark Platform
   demo server, #197).
+- `reso-ingest sync --media`: the same for `started_at` of the media manifest (`media.<run>.json`) (#197).
 - `reso-ingest count` on a resource with `select` or `exclude` reads `$metadata` and selects the key, like the counts
   of `sync`; before, it sent no `$select`, and the Spark Platform demo server answered `Property` with 503 (#197).
 - Standard replication (`ReplicationRun`), found on the Spark Platform demo server (#200):
