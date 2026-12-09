@@ -252,7 +252,7 @@ Code loads it in this repository; copy the folder to `~/.claude/skills/` to use 
 Configuration (including per-server filters, per-resource `expand` and flag-field deletes), output format, run ids,
 logs (`--log-format json`, `RUST_LOG`), delete detection, media download and Parquet are described in [reso-ingest/README.md](reso-ingest/README.md).
 
-A container image (static binary on an empty base, about 30 MB; build it yourself until 0.5.0, the first release published to
+A container image (static binary on an empty base, about 30 MB; build it yourself until 0.4.1, the first release published to
 `ghcr.io/jeremeybingham/reso-ingest`, signed, see [Release artifacts](docs/STABILITY.md#release-artifacts)) and Kubernetes and systemd examples are in
 [`Dockerfile`](Dockerfile) and [`deploy/`](deploy/); see [Containers and deployment](reso-ingest/README.md#containers-and-deployment).
 
@@ -296,16 +296,21 @@ Plan: release tracker [#179](https://github.com/jeremeybingham/reso-rs/issues/17
 layer), #78 (production scale) and #116 (offline work order) are closed; what they built is in the
 [changelog](CHANGELOG.md).
 
-- **0.4.0** (milestone `0.4.0`): both crates, released before any vendor server is available and marked as not yet
-  checked against one; the first `reso-ingest` publish. The work is done; what is left is the tag and
-  `cargo publish`, the owner's call.
-- **0.5.0** (milestone `0.5.0`): read-only access to a vendor server ([#32](https://github.com/jeremeybingham/reso-rs/issues/32)),
-  then the verification pass in [#76](https://github.com/jeremeybingham/reso-rs/issues/76) (auth, paging, replication
-  order, limits, `$metadata`, deletes, media) and its fixes; the [compatibility table](docs/COMPATIBILITY.md) filled in
-  for that server; wide records in the load test ([#163](https://github.com/jeremeybingham/reso-rs/issues/163); the full fixture generator is [#192](https://github.com/jeremeybingham/reso-rs/issues/192), after 0.5.0); SBOMs,
-  signed tags and a published container image ([#158](https://github.com/jeremeybingham/reso-rs/issues/158); release workflow in place). The
-  largest likely change is a replication mode without the two-field `$orderby` (#76, section 3), which would break
-  the API.
+- **0.4.0** (released 2026-11-26): both crates, marked as not yet checked against a vendor server; the first
+  `reso-ingest` publish.
+- **0.4.1** (milestone `0.4.1`, [#210](https://github.com/jeremeybingham/reso-rs/issues/210)): what was merged since
+  0.4.0: the fixes from the Spark Platform demo pass ([#197](https://github.com/jeremeybingham/reso-rs/issues/197)),
+  the read-only `query`/`count`/`get` commands, wide records in the load test and the first release with SBOMs, a
+  signed tag and a signed container image ([#158](https://github.com/jeremeybingham/reso-rs/issues/158)). No
+  `reso-client` API break.
+- **0.4.2** (milestone `0.4.2`): a pass against Bridge Interactive's `actris_ref` dataset
+  ([#211](https://github.com/jeremeybingham/reso-rs/issues/211)) and its non-breaking fixes.
+- **0.5.0** (milestone `0.5.0`): read-only access to a licensed vendor feed ([#32](https://github.com/jeremeybingham/reso-rs/issues/32)),
+  then the rest of the verification pass in [#76](https://github.com/jeremeybingham/reso-rs/issues/76) (auth,
+  replication resume, limits, `$metadata`, deletes, media) and its fixes; a "verified" row in the
+  [compatibility table](docs/COMPATIBILITY.md). The largest likely change is a replication mode without the two-field
+  `$orderby` (#76, section 3), which would break the API. The full fixture generator
+  ([#192](https://github.com/jeremeybingham/reso-rs/issues/192)) comes after 0.5.0.
 - **Toward 1.0:** at least one more minor release used in production without a breaking change
   ([docs/STABILITY.md](docs/STABILITY.md)).
 - Moving off `chrono` waits on an arrow/parquet release (apache/arrow-rs#9183); until then its "unmaintained"

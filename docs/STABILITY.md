@@ -8,7 +8,8 @@ happen first. Releasing and publishing stay the owner's call.
 - `reso-client` follows Cargo's semver rules for 0.x: a **minor** bump (0.3 → 0.4) may break the API, a **patch** bump
   may not. Every breaking change is marked "breaking" in [`CHANGELOG.md`](../CHANGELOG.md).
 - `reso-ingest` is first published at 0.4.0, with the same version as `reso-client` (#178); the two share version
-  numbers from then on. It ships marked as not yet run against a vendor server; the #76 pass may change it in 0.5.0.
+  numbers from then on. It ships marked as not yet run against a vendor server; the #76 pass may change it in 0.5.0. Patch releases
+  (0.4.1, 0.4.2) carry fixes from demo and reference-dataset passes without breaking `reso-client`.
   Before 1.0 its command-line options, configuration file, output layout and metrics may change in a minor release;
   changes are recorded in the changelog, and renamed options and settings follow the deprecation policy below.
 - `reso-ingest`'s **library API** is not covered by `cargo semver-checks` before 1.0 and may change in any minor
@@ -75,7 +76,7 @@ stays `pub(crate)`. `DownloadTarget` gets no new required methods in 1.x (a new 
 - `reso-ingest`: the `rust-version` in its `Cargo.toml` (1.89, set by its dependencies: `crc-fast` under
   `object_store`; arrow and parquet need 1.88). As a binary built from source or used as the container image, it follows its
   dependencies; CI checks the same number.
-- The container image is built with the toolchain named in the `Dockerfile`; from 0.5.0 it is published to GHCR
+- The container image is built with the toolchain named in the `Dockerfile`; from 0.4.1 it is published to GHCR
   ([Release artifacts](#release-artifacts)).
 
 ## Deprecation policy
@@ -91,17 +92,18 @@ The release plan is the tracker [#179](https://github.com/jeremeybingham/reso-rs
 
 1. ~~API review ([#157](https://github.com/jeremeybingham/reso-rs/issues/157))~~: done; the result is
    [the 1.0 surface](#the-10-surface-of-reso-client) above. It ships in 0.4.0.
-2. **0.4.0** (milestone `0.4.0`): both crates, released before any vendor server is available and marked as not yet
-   checked against one: `reso-client` 0.4.0 and the first `reso-ingest` publish. The pre-release clean-ups (#177),
-   #162 lead 6, the publish preparation (#178) and the documentation pass are done; the tag and `cargo publish` are
-   left, on the owner's go-ahead. Unsigned tag; no container image on a registry.
-3. **0.5.0** (milestone `0.5.0`): the #76 pass against at least one vendor server (#32), its fixes, and the
-   compatibility table ([`COMPATIBILITY.md`](COMPATIBILITY.md)) filled in for it; realistic load fixtures (#163);
-   release artifacts: SBOM, signed tags and a signed container image
-   ([#158](https://github.com/jeremeybingham/reso-rs/issues/158); the workflow is in place, see
-   [Release artifacts](#release-artifacts)). The largest likely API change is a replication
-   mode without the two-field `$orderby` (#76, section 3).
-4. After 0.5.0, at least one more minor release used in production with no breaking change needed, before tagging
+2. ~~**0.4.0**~~: released 2026-11-26, before any vendor server was available and marked as not yet checked against
+   one: `reso-client` 0.4.0 and the first `reso-ingest` publish. Unsigned tag; no container image on a registry.
+3. **0.4.1** (milestone `0.4.1`, #210): what was merged since 0.4.0: the Spark Platform demo fixes (#197), the
+   read-only commands (#188), realistic load fixtures (#163), and the first release with release artifacts: SBOM,
+   signed tag and a signed container image ([#158](https://github.com/jeremeybingham/reso-rs/issues/158), see
+   [Release artifacts](#release-artifacts)).
+4. **0.4.2** (milestone `0.4.2`): a pass against Bridge Interactive's `actris_ref` dataset (#211) and its fixes. A
+   patch release, so a fix that breaks `reso-client` waits for 0.5.0.
+5. **0.5.0** (milestone `0.5.0`): the rest of the #76 pass against a licensed vendor feed (#32), its fixes, and a
+   "verified" row in the compatibility table ([`COMPATIBILITY.md`](COMPATIBILITY.md)). The largest likely API change
+   is a replication mode without the two-field `$orderby` (#76, section 3).
+6. After 0.5.0, at least one more minor release used in production with no breaking change needed, before tagging
    1.0.
 
 ## Release checklist
@@ -133,7 +135,7 @@ The release plan is the tracker [#179](https://github.com/jeremeybingham/reso-rs
 
 ## Release artifacts
 
-From 0.5.0 (#158), a `vX.Y.Z` tag produces:
+From 0.4.1 (#158), a `vX.Y.Z` tag produces:
 
 - **SBOMs** (CycloneDX 1.6 JSON, written by `scripts/sbom.sh` with `cargo-cyclonedx`), attached to the GitHub release:
   `reso-client-X.Y.Z.cdx.json` and `reso-ingest-X.Y.Z.cdx.json` (all features, every target: what a crates.io user
