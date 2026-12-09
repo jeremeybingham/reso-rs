@@ -14,7 +14,7 @@ This repository is an **ingest layer** for RESO Web API servers (OData 4.0), in 
 Records are handed over **raw**, tagged with their source. The crates do **not** de-duplicate across MLSs, map local
 fields, enforce data-licence or display rules, or choose a database; `reso-ingest` does keep an append-only access log
 and can purge one source's files, media and state when its licence ends (#93). The plan to 1.0 is the release tracker
-#179 (milestone `0.5.0`: checked against a real server, #32/#76); open work is under "What's next" in `README.md`.
+#179 (patch releases `0.4.1` and `0.4.2`, then milestone `0.5.0`: checked against a licensed feed, #32/#76); open work is under "What's next" in `README.md`.
 
 ## Finding things
 
@@ -22,7 +22,7 @@ and can purge one source's files, media and state when its licence ends (#93). T
 |---|---|
 | What the crates do, limits, quick start, configuration, what's next | `README.md` |
 | The ingest command: configuration, output format, deletes, media files, Parquet | `reso-ingest/README.md` |
-| The plan and open owner decisions | Release tracker #179, milestones `0.4.0` and `0.5.0` |
+| The plan and open owner decisions | Release tracker #179, milestones `0.4.1`, `0.4.2` and `0.5.0` |
 | What to check on a real server, and what may change | GitHub issue #76 (access: #32) |
 | API reference (every method, type and example) | rustdoc: `cargo doc --open`, or docs.rs/reso-client and docs.rs/reso-ingest |
 | Runnable examples (written against Bridge's `actris_ref`) | `examples/` |
