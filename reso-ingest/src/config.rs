@@ -336,7 +336,7 @@ pub struct ResourceConfig {
     #[serde(default)]
     pub expand: Vec<String>,
     /// Fields to ask for on sync pulls (`$select`); empty means no `$select`. The key,
-    /// timestamp field, `deletes.flag_field` and the `expand` names are added. Only the
+    /// timestamp field and `deletes.flag_field` are added (not the `expand` names). Only the
     /// fields sent are stored.
     #[serde(default)]
     pub select: Vec<String>,
@@ -1086,7 +1086,7 @@ impl ServerConfig {
     /// `None` when it has neither
     ///
     /// The list always holds the key, the [timestamp field](Self::timestamp_for),
-    /// `deletes.flag_field` (when the resource declares it) and the names in `expand`.
+    /// `deletes.flag_field` (when the resource declares it). The names in `expand` are not added.
     ///
     /// # Errors
     ///
@@ -1150,12 +1150,9 @@ impl ServerConfig {
         } else {
             own.select.clone()
         };
-        // A server may ignore `$expand` for a property the `$select` leaves out
-        let expanded = own
-            .expand
-            .iter()
-            .map(|e| e.split(['(', '/']).next().unwrap_or(e).trim());
-        for name in needed.into_iter().chain(expanded) {
+        // The `expand` names stay out: `$expand` returns them anyway, and Spark answers 400 to a
+        // navigation property in `$select`
+        for name in needed {
             if !fields.iter().any(|f| f == name) {
                 fields.push(name.to_owned());
             }

@@ -149,7 +149,7 @@ async fn exclude_selects_every_other_declared_field() {
 }
 
 #[tokio::test]
-async fn select_gets_key_timestamp_flag_field_and_expanded_names() {
+async fn select_gets_key_timestamp_and_flag_field_but_not_expanded_names() {
     let server = fake().await;
     let dir = TempDir::new("select");
     let conf = config(
@@ -162,7 +162,7 @@ async fn select_gets_key_timestamp_flag_field_and_expanded_names() {
     assert_eq!(code, 0, "{out}{err}");
     assert_eq!(
         selects(&server).await[0].as_deref(),
-        Some("City,ListingKey,ModificationTimestamp,CanView,Media")
+        Some("City,ListingKey,ModificationTimestamp,CanView")
     );
 }
 

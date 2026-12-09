@@ -243,7 +243,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!();
     println!("💡 Key Takeaways:");
     println!("   • $expand reduces API calls by fetching related data in one request");
-    println!("   • Always include expanded field names in $select when using both");
+    println!("   • Some servers want expanded names in $select too; others refuse them there");
     println!("   • Not all servers support $expand - check your API documentation");
     println!("   • Common expansions: ListOffice, ListAgent, CoListAgent, etc.");
 
