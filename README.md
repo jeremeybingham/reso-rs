@@ -14,7 +14,7 @@ This repository holds two crates:
 | Crate | What it is | Status |
 |---|---|---|
 | [`reso-client`](https://crates.io/crates/reso-client) | Async client for one server: queries, standard paging and replication, OAuth2, retries and rate limits, a parsed `$metadata` model, file downloads | 0.4.0 |
-| [`reso-ingest`](reso-ingest/README.md) | Library and command that pull every resource from many servers into tagged NDJSON or Parquet files, incrementally, with delete detection, and download the `Media` files they point at | 0.4.0, first published release; not yet run against a vendor server |
+| [`reso-ingest`](reso-ingest/README.md) | Library and command that pull every resource from many servers into tagged NDJSON or Parquet files, incrementally, with delete detection, and download the `Media` files they point at | 0.4.0, first published release; not yet run with a licensed vendor feed |
 
 Together they form an **ingest layer**: they connect to many servers, follow the API's rules, keep each copy current,
 and hand the records over **raw**, tagged with where they came from. Mapping fields, de-duplicating across MLSs,
@@ -31,10 +31,10 @@ field names are plain strings and records are raw JSON, so any server schema wor
   ([#35](https://github.com/jeremeybingham/reso-rs/issues/35)): a full `reso-ingest sync`, a repeat run, an
   interrupted run resumed, a changed record and a deleted record all came out right. The bucket backends (`s3`
   feature) were also run against real AWS S3 and Google Cloud Storage buckets.
-- **Not yet tested against a vendor server** (Bridge, MLS Grid, Trestle and others): OAuth2, rate limits, replication
-  and delete feeds behave as the standard says, but are unconfirmed in practice until
-  a vendor server is available ([#32](https://github.com/jeremeybingham/reso-rs/issues/32)); the checks are listed
-  in [#76](https://github.com/jeremeybingham/reso-rs/issues/76).
+- **Not yet tested with a licensed vendor feed.** One vendor server has been partly checked, the Spark Platform with a
+  demo key ([compatibility](docs/COMPATIBILITY.md)). OAuth2, throttling, the replication role, delete feeds and real
+  volume are unconfirmed until [#32](https://github.com/jeremeybingham/reso-rs/issues/32); the checks are listed in
+  [#76](https://github.com/jeremeybingham/reso-rs/issues/76).
 - `reso-ingest` syncs only resources with a single-field key and a `ModificationTimestamp`; others are skipped.
 - `reso-ingest sync --format parquet` writes files rotated by `--max-file-mb`; a checkpoint is saved when its file is
   finished. `--partition` puts them in Hive-style folders (`source=…/resource=…/date=…/`); compaction is a documented
