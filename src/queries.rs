@@ -19,6 +19,7 @@ use crate::error::{ResoError, Result};
 #[derive(Debug, Clone)]
 pub struct Query {
     resource: String,
+    /// The key as an OData literal, quotes included when it has them
     key: Option<String>,
     filter: Option<String>,
     select_fields: Option<Vec<String>>,
@@ -57,6 +58,55 @@ fn encode_list(items: &[String]) -> String {
         .map(|f| urlencoding::encode(f).into_owned())
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// Write a key value as an OData literal of its `$metadata` type
+///
+/// OData writes numeric and GUID keys bare (`123`) and string keys in single quotes with any
+/// quote inside doubled (`'O''Neil'`). `edm_type` is the key property's
+/// [`type_name`](crate::Property::type_name); `None` and every other type give the quoted form.
+/// Use the result in a `$filter` or with [`QueryBuilder::by_key_literal`].
+///
+/// # Errors
+///
+/// [`ResoError::InvalidQuery`] when `key` is not a value of a numeric or GUID `edm_type`.
+///
+/// # Examples
+///
+/// ```
+/// # use reso_client::key_literal;
+/// assert_eq!(key_literal("123", Some("Edm.Int64"))?, "123");
+/// assert_eq!(key_literal("123", Some("Edm.String"))?, "'123'");
+/// assert_eq!(key_literal("O'Neil", None)?, "'O''Neil'");
+/// assert!(key_literal("K1", Some("Edm.Int64")).is_err());
+/// # Ok::<(), reso_client::ResoError>(())
+/// ```
+pub fn key_literal(key: &str, edm_type: Option<&str>) -> Result<String> {
+    let valid = match edm_type {
+        Some("Edm.Byte" | "Edm.SByte" | "Edm.Int16" | "Edm.Int32" | "Edm.Int64") => {
+            key.parse::<i64>().is_ok()
+        }
+        Some("Edm.Decimal" | "Edm.Double" | "Edm.Single") => {
+            // Not `inf` and `nan`, which Rust parses too
+            key.parse::<f64>().is_ok_and(f64::is_finite)
+        }
+        Some("Edm.Guid") => is_guid(key),
+        _ => return Ok(format!("'{}'", key.replace('\'', "''"))),
+    };
+    if valid {
+        Ok(key.to_string())
+    } else {
+        Err(ResoError::InvalidQuery(format!(
+            "key {key:?} is not a valid {}",
+            edm_type.unwrap_or_default()
+        )))
+    }
+}
+
+/// Whether `s` has the 8-4-4-4-12 hexadecimal form of an `Edm.Guid`
+fn is_guid(s: &str) -> bool {
+    s.split('-').map(str::len).eq([8, 4, 4, 4, 12])
+        && s.chars().all(|c| c == '-' || c.is_ascii_hexdigit())
 }
 
 impl Query {
@@ -107,10 +157,12 @@ impl Query {
     pub fn to_odata_string(&self) -> String {
         let mut parts = vec![self.resource.clone()];
 
-        // For key access, append ('key') to resource name (e.g., Property('12345'))
+        // For key access, append (key) to resource name (e.g., Property('12345') or EntityEvent(123))
         // This is the OData direct key access pattern for single entity retrieval
         if let Some(key) = &self.key {
-            parts.push(format!("('{}')", urlencoding::encode(key)));
+            // A quote may stand as it is in a path (RFC 3986), and servers match `('` literally
+            let key = urlencoding::encode(key).replace("%27", "'");
+            parts.push(format!("({key})"));
 
             let mut params = Vec::new();
 
@@ -308,6 +360,9 @@ impl QueryBuilder {
     /// Key access supports `$select` and `$expand`, but not `$filter`, `$top`, `$skip`,
     /// `$orderby`, or `$apply`.
     ///
+    /// The key is sent as a quoted string, which is right for `Edm.String` keys. For a resource
+    /// whose key is numeric or a GUID use [`by_key_literal`](Self::by_key_literal).
+    ///
     /// # Examples
     ///
     /// ```
@@ -328,8 +383,27 @@ impl QueryBuilder {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn by_key(resource: impl Into<String>, key: impl Into<String>) -> Self {
+        let key = key.into().replace('\'', "''");
+        Self::by_key_literal(resource, format!("'{key}'"))
+    }
+
+    /// Create a query for direct key access with the key already written as an OData literal
+    ///
+    /// Like [`by_key`](Self::by_key), for keys of any type: [`key_literal`] writes the literal
+    /// from the key property's `$metadata` type. The literal is percent-encoded but not checked.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use reso_client::{key_literal, QueryBuilder};
+    /// let key = key_literal("123", Some("Edm.Int64"))?;
+    /// let query = QueryBuilder::by_key_literal("EntityEvent", key).build()?;
+    /// assert_eq!(query.to_odata_string(), "EntityEvent(123)");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn by_key_literal(resource: impl Into<String>, literal: impl Into<String>) -> Self {
         let mut query = Query::new(resource);
-        query.key = Some(key.into());
+        query.key = Some(literal.into());
         Self { query }
     }
 

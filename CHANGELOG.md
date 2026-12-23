@@ -34,8 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SBOM as an attestation and build provenance, and drafts the GitHub release with the SBOMs; unsigned tags are refused.
   Checks in `docs/STABILITY.md`, "Release artifacts" (#158).
 
+- `reso-client`: `key_literal` writes a key as an OData literal from its `$metadata` type, and
+  `QueryBuilder::by_key_literal` reads a record by such a literal, for numeric and GUID keys (`EntityEvent(123)`) (#213).
+
 ### Changed
 
+- `reso-ingest`: `DeleteTarget` has a new field `key_type` (set it with `with_key_type`). Code that builds one with a
+  struct literal sets it to `None` for a string key (#213).
 - `reso-ingest`: `AccessEntry` has a new field `query` (the request of a `query` or `get` line; absent from other
   lines). Code that builds an `AccessEntry` with a struct literal sets it to `None` (#188).
 - Count-only queries (`QueryBuilder::count`, `ResoClient::execute_count`, and so `reso-ingest count`, the count check
@@ -44,6 +49,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Numeric and GUID keys are no longer sent in quotes, by the key's type in `$metadata` (#213):
+  - `reso-ingest --deletes` with an `EntityEvent` feed looks records up by `Key eq 123`, and writes the delete events of
+    integer keys with a number, like the records. Before, a server that matches nothing for `Key eq '123'` made live
+    records look deleted.
+  - `reso-ingest get` asks for `R(123)`. It reads `$metadata` first when the key looks like a number or a GUID.
+- `QueryBuilder::by_key` doubles an apostrophe inside the key (#213).
 - `reso-ingest sync` and `serve`: `started_at` of the run manifest (also in the webhook body and `history`) is when the
   run started; before, the manifest was made after the run, so it matched `finished_at` (found on the Spark Platform
   demo server, #197).

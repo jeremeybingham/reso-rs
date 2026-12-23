@@ -83,7 +83,8 @@ network options, for scripts and agents (#188). They are read only: no data file
 - `count --server S --resource R [--filter F]` prints the server's count (`$count=true&$top=1`, with the configured
   filters). Needs a server that supports `$count`.
 - `get --server S --resource R --key K [--select] [--expand]` prints one record (`R('K')`) as JSON; exit code `1` when
-  the server has none. Key access takes no `$filter`, so the configured filters do not apply.
+  the server has none. Key access takes no `$filter`, so the configured filters do not apply. When the key looks like
+  a number or a GUID, `$metadata` is read first: OData writes those keys without quotes (`R(123)`).
 - A resource the server's `include`/`exclude` leaves out is refused (exit `2`).
 - `query` and `get` add a line to the access log in `--out` (default `reso-out`), as a sync does, with the request in
   `query` and a run id starting `query-` or `get-`; `--no-audit` leaves it out. `count` reads no records and logs
@@ -745,7 +746,7 @@ page request (`docker stop -t`, Kubernetes `terminationGracePeriodSeconds`). `me
 - Filters: the server's `filter` and the resource's `filter` are added (by `and`) to the replication filter;
   `expand` and `page_size` from `[server.resources.<Name>]` go on every page.
 - Deletes (`--deletes`): when `$metadata` declares an `EntityEvent` resource, its feed is read from the last sequence
-  number and each named record is looked up; otherwise every key is pulled and compared with the previous run's (the
+  number and each named record is looked up (by its key's `$metadata` type: a numeric key has no quotes); otherwise every key is pulled and compared with the previous run's (the
   first run is the baseline and reports no deletes). The key comparison keeps memory flat: keys are sorted in chunks
   of 100 000 that spill to temporary files in `<out>/.scratch/` (removed after each pass, and by the next pass after a
   day when a killed run left them; about 3 times the key set, some 40 MB per million keys), and the saved set is diffed by merging the two sorted streams. A million keys

@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use reso_client::{record_fields, Metadata, QueryBuilder, RawRecords, ResoClient};
+use reso_client::{key_literal, record_fields, Metadata, QueryBuilder, RawRecords, ResoClient};
 use serde_json::Value;
 
 use crate::checkpoint::{keys_header, CheckpointStore};
@@ -59,6 +59,9 @@ pub struct DeleteTarget<'a> {
     pub resource: &'a str,
     /// Its single key field, for example `"ListingKey"`
     pub key_field: &'a str,
+    /// The key's `$metadata` type, for example `"Edm.Int64"`: the lookups of event mode write a
+    /// numeric key without quotes. `None` is a string key.
+    pub key_type: Option<&'a str>,
     /// A filter added (by `and`) to the key pull and to the lookups of `resource`, so a server
     /// that needs one in every request accepts them and a key diff covers the same records as
     /// the sync (see [`ServerConfig::filter_for`](crate::ServerConfig::filter_for)). It is not
@@ -116,16 +119,23 @@ impl DeleteLimits {
 }
 
 impl<'a> DeleteTarget<'a> {
-    /// A target with no filter
+    /// A target with a string key and no filter
     pub fn new(resource: &'a str, key_field: &'a str) -> Self {
         Self {
             resource,
             key_field,
+            key_type: None,
             filter: None,
             limits: DeleteLimits::default(),
             scratch_dir: None,
             chunk_keys: CHUNK_KEYS,
         }
+    }
+
+    /// Set the key's type from `$metadata` (its [`type_name`](reso_client::Property::type_name))
+    pub fn with_key_type(mut self, key_type: Option<&'a str>) -> Self {
+        self.key_type = key_type;
+        self
     }
 
     /// Keep the key comparison's temporary files under `dir`
@@ -185,8 +195,9 @@ impl<'a> DeleteTarget<'a> {
 /// consumers treat a repeated delete as a no-op). A key pull that returns no keys when the saved
 /// set is not empty is refused as a likely server fault, not taken as "everything was deleted".
 ///
-/// Keys are compared as JSON values; event mode assumes string keys (the event feed carries the
-/// key as text). The key comparison keeps key sets as sorted files and diffs them by merging,
+/// Keys are compared as JSON values. The event feed carries every key as text, so event mode looks
+/// it up, and writes an integer key as a number like the records do, by
+/// [`DeleteTarget::key_type`]; a key that is not a value of that type fails the pass. The key comparison keeps key sets as sorted files and diffs them by merging,
 /// so memory stays near [`DeleteTarget::chunk_keys`] keys however many the resource holds; its
 /// temporary files go to [`DeleteTarget::scratch_dir`].
 pub async fn reconcile_deletes(
@@ -419,7 +430,7 @@ async fn by_events(
                 continue;
             }
             if !exists(client, target, key).await? {
-                gone.push(Value::String(key.to_string()));
+                gone.push(event_key(target, key));
             }
         }
         deleted.extend(gone);
@@ -445,14 +456,27 @@ async fn by_events(
 /// not "deleted")
 async fn exists(client: &ResoClient, target: &DeleteTarget<'_>, key: &str) -> Result<bool, String> {
     let key_field = target.key_field;
+    let literal = key_literal(key, target.key_type).map_err(text)?;
     let query = target
-        .query(Some(format!("{key_field} eq {}", odata_string(key))))
+        .query(Some(format!("{key_field} eq {literal}")))
         .select(&[key_field])
         .top(1)
         .build()
         .map_err(text)?;
     let page = client.execute_page(&query).await.map_err(text)?;
     Ok(!page.records.is_empty())
+}
+
+/// A key from the event feed's text as the records hold it: a number when its type is an integer
+fn event_key(target: &DeleteTarget<'_>, key: &str) -> Value {
+    let integer = matches!(
+        target.key_type,
+        Some("Edm.Byte" | "Edm.SByte" | "Edm.Int16" | "Edm.Int32" | "Edm.Int64")
+    );
+    match key.parse::<i64>() {
+        Ok(n) if integer => n.into(),
+        _ => key.into(),
+    }
 }
 
 fn odata_string(s: &str) -> String {

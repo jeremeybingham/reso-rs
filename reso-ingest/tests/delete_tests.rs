@@ -317,6 +317,62 @@ async fn event_feed_is_used_instead_of_the_key_diff() {
     assert_eq!((e.error, e.deletes), (None, 0));
 }
 
+/// Numeric keys are looked up without quotes and deleted as numbers; a lenient server that
+/// matches nothing for the quoted form must not make live records look deleted (#213)
+#[tokio::test]
+async fn event_feed_looks_numeric_keys_up_without_quotes() {
+    let events = Arc::new(Mutex::new(vec![(1, "101")]));
+    let served = events.clone();
+    let srv = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(move |req: &wiremock::Request| {
+            let filter = param(req, "$filter").unwrap_or_default();
+            let rows: Vec<Value> = if req.url.path() == "/EntityEvent" {
+                let events = served.lock().unwrap();
+                events
+                    .iter()
+                    .map(|(n, k)| json!({"EntityEventSequence": n, "ResourceRecordKey": k}))
+                    .collect()
+            } else if filter == "ListingKey eq 101" {
+                vec![json!({"ListingKey": 101})]
+            } else {
+                Vec::new()
+            };
+            ResponseTemplate::new(200).set_body_json(json!({"value": rows}))
+        })
+        .mount(&srv)
+        .await;
+    let dir = TempDir::new("events-numeric");
+    let store = CheckpointStore::new(dir.0.join("cp"));
+    let out = dir.0.join("out");
+    let feed = EventFeed::entity_event();
+    let target = DeleteTarget::new("Property", "ListingKey").with_key_type(Some("Edm.Int64"));
+    let pass = |run_id: &'static str| {
+        let (srv, store, out, feed, target) = (&srv, &store, &out, &feed, &target);
+        async move {
+            let mut w = NdjsonWriter::new(out, "mls", "Property", run_id, 1 << 20).unwrap();
+            reconcile_deletes(&client(srv), "mls", target, Some(feed), &mut w, store).await
+        }
+    };
+    assert_eq!(pass("r1").await.error, None);
+
+    *events.lock().unwrap() = vec![(2, "101"), (3, "102")];
+    let e = pass("r2").await;
+    assert_eq!((e.error, e.deletes), (None, 1));
+    let keys: Vec<Value> = lines(&out).iter().map(|l| l["key"].clone()).collect();
+    assert_eq!(keys, [json!(102)], "101 is still there");
+
+    // A key that is not a number fails the pass; nothing is deleted and the position stays
+    *events.lock().unwrap() = vec![(4, "K9")];
+    let e = pass("r3").await;
+    assert!(e.error.is_some_and(|m| m.contains("K9")));
+    assert_eq!(e.deletes, 0);
+    assert_eq!(
+        store.load_event_sequence("mls", "Property").await.unwrap(),
+        Some(3)
+    );
+}
+
 #[test]
 fn event_feed_is_detected_from_metadata() {
     let xml = |extra: &str| {

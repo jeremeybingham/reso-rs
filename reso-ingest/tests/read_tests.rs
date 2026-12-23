@@ -23,7 +23,9 @@ const METADATA: &str = r#"<?xml version="1.0"?>
 <Property Name="MemberKey" Type="Edm.String" Nullable="false"/>
 <Property Name="MemberStatus" Type="org.reso.metadata.enums.MemberStatus"/>
 <Property Name="ModificationTimestamp" Type="Edm.DateTimeOffset"/></EntityType>
-<EntityContainer Name="C"><EntitySet Name="Property" EntityType="org.reso.metadata.Property"/>
+<EntityType Name="Numbered"><Key><PropertyRef Name="NumberedKey"/></Key>
+<Property Name="NumberedKey" Type="Edm.Int64" Nullable="false"/></EntityType>
+<EntityContainer Name="C"><EntitySet Name="Numbered" EntityType="org.reso.metadata.Numbered"/><EntitySet Name="Property" EntityType="org.reso.metadata.Property"/>
 <EntitySet Name="Member" EntityType="org.reso.metadata.Member"/></EntityContainer>
 </Schema></edmx:DataServices></edmx:Edmx>"#;
 
@@ -71,6 +73,14 @@ async fn server() -> MockServer {
             let path = req.url.path().to_string();
             if path.ends_with("$metadata") {
                 return ResponseTemplate::new(200).set_body_string(METADATA);
+            }
+            // As OData asks: a numeric key has no quotes
+            if path.contains("/Numbered(") {
+                return if path.ends_with("/Numbered(42)") {
+                    ResponseTemplate::new(200).set_body_json(json!({"NumberedKey": 42}))
+                } else {
+                    ResponseTemplate::new(400).set_body_json(json!({"error": {"message": "key"}}))
+                };
             }
             if path.ends_with("/Broken") {
                 return ResponseTemplate::new(500).set_body_string("boom");
@@ -419,6 +429,91 @@ async fn get_prints_one_record_or_exits_1_when_not_found() {
         log[1]["status"], "ok",
         "not found is an answer, not a failure"
     );
+}
+
+/// The key's form follows its `$metadata` type, which is read only when it matters (#213)
+#[tokio::test]
+async fn get_writes_the_key_by_its_metadata_type() {
+    std::env::set_var("READ_TEST_TOKEN", "t");
+    let s = server().await;
+    let dir = TempDir::new("get-key-type");
+    let conf = config(&dir, &s.uri(), "");
+    let get = |resource: &'static str, key: &'static str| {
+        let conf = conf.clone();
+        async move {
+            cli(&[
+                "get",
+                "--config",
+                &conf,
+                "--server",
+                "one",
+                "--resource",
+                resource,
+                "--key",
+                key,
+                "--no-audit",
+            ])
+            .await
+        }
+    };
+    let r = get("Numbered", "42").await;
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(r.out.trim(), r#"{"NumberedKey":42}"#);
+
+    // A string key made of digits stays quoted
+    assert_eq!(get("Property", "7").await.code, 1);
+    // A key that cannot be a number is sent without reading $metadata
+    assert_eq!(get("Property", "K7").await.code, 0);
+    let paths: Vec<String> = s
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.url.path().to_string())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "/$metadata",
+            "/Numbered(42)",
+            "/$metadata",
+            "/Property('7')",
+            "/Property('K7')"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn get_sends_a_string_key_when_metadata_cannot_be_read() {
+    std::env::set_var("READ_TEST_TOKEN", "t");
+    let s = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(|req: &Request| {
+            if req.url.path() == "/Property('7')" {
+                ResponseTemplate::new(200).set_body_json(json!({"ListingKey": "7"}))
+            } else {
+                ResponseTemplate::new(403)
+            }
+        })
+        .mount(&s)
+        .await;
+    let dir = TempDir::new("get-no-metadata");
+    let conf = config(&dir, &s.uri(), "");
+    let r = cli(&[
+        "get",
+        "--config",
+        &conf,
+        "--server",
+        "one",
+        "--resource",
+        "Property",
+        "--key",
+        "7",
+        "--no-audit",
+    ])
+    .await;
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(r.err.contains("warning"), "{}", r.err);
 }
 
 #[tokio::test]

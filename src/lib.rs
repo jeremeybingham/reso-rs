@@ -225,7 +225,7 @@ pub use metadata::{
 };
 pub use network::NetworkOptions;
 pub use paging::{record_fields, Page, RawRecords};
-pub use queries::{Query, QueryBuilder, ReplicationQuery, ReplicationQueryBuilder};
+pub use queries::{key_literal, Query, QueryBuilder, ReplicationQuery, ReplicationQueryBuilder};
 pub use replication::ReplicationResponse;
 pub use retry::{count_requests, ClientStats, RateLimit, RateUsage, RetryPolicy, WindowUsage};
 pub use standard_replication::{Checkpoint, ReplicationRun, StandardReplication};
