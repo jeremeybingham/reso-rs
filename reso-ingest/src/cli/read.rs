@@ -8,7 +8,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use reso_client::{count_requests, QueryBuilder, ResoClient, ResoError};
+use reso_client::{count_requests, key_literal, QueryBuilder, ResoClient, ResoError};
 use serde_json::Value;
 
 use super::{client_for, join_filters, DEFAULT_OUT};
@@ -234,7 +234,21 @@ pub(super) async fn get(
         Ok(s) => s,
         Err(code) => return code,
     };
-    let mut builder = QueryBuilder::by_key(resource, key);
+    let client = match client_for(&server) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = writeln!(err, "error: [{}] {e}", server.name);
+            return 2;
+        }
+    };
+    let literal = match key_for(&client, resource, key, err).await {
+        Ok(l) => l,
+        Err(e) => {
+            let _ = writeln!(err, "error: [{}] {resource}: {e}", server.name);
+            return 2;
+        }
+    };
+    let mut builder = QueryBuilder::by_key_literal(resource, literal);
     if let Some(s) = &options.select {
         builder = builder.select(&[s.as_str()]);
     }
@@ -245,13 +259,6 @@ pub(super) async fn get(
         Ok(q) => q,
         Err(e) => {
             let _ = writeln!(err, "error: {e}");
-            return 2;
-        }
-    };
-    let client = match client_for(&server) {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = writeln!(err, "error: [{}] {e}", server.name);
             return 2;
         }
     };
@@ -291,6 +298,41 @@ pub(super) async fn get(
             1
         }
     }
+}
+
+/// `key` as an OData literal for `resource`
+///
+/// `$metadata` is read only when the key could be a number or a GUID, the types written without
+/// quotes. When it cannot be read the key is sent as a string, with a warning.
+async fn key_for(
+    client: &ResoClient,
+    resource: &str,
+    key: &str,
+    err: &mut dyn Write,
+) -> Result<String, ResoError> {
+    let could_be_bare = ["Edm.Decimal", "Edm.Guid"]
+        .iter()
+        .any(|t| key_literal(key, Some(t)).is_ok());
+    if !could_be_bare {
+        return key_literal(key, None);
+    }
+    let metadata = match client.fetch_metadata_model().await {
+        Ok(m) => m,
+        Err(e) => {
+            let _ = writeln!(
+                err,
+                "warning: cannot read $metadata for the key's type, sending a string key: {e}"
+            );
+            return key_literal(key, None);
+        }
+    };
+    let edm_type = metadata
+        .resource(resource)
+        .and_then(|ty| match ty.key.as_slice() {
+            [field] => ty.property(field).map(|p| p.type_name.as_str()),
+            _ => None,
+        });
+    key_literal(key, edm_type)
 }
 
 /// The named server from the configuration; exit code 2 when it is missing or excludes

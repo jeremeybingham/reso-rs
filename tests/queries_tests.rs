@@ -1,6 +1,6 @@
 // Integration tests for query building
 
-use reso_client::{Query, QueryBuilder, ReplicationQueryBuilder, ResoError};
+use reso_client::{key_literal, Query, QueryBuilder, ReplicationQueryBuilder, ResoError};
 
 #[test]
 fn test_query_builder_basic() {
@@ -334,6 +334,49 @@ fn test_key_access_url_encoding() {
     let url = query.to_odata_string();
     // Spaces should be URL encoded
     assert!(url.contains("ABC-123%20456"));
+}
+
+#[test]
+fn test_key_access_doubles_quotes_in_string_keys() {
+    let query = QueryBuilder::by_key("Member", "O'Neil").build().unwrap();
+    assert_eq!(query.to_odata_string(), "Member('O''Neil')");
+}
+
+#[test]
+fn test_key_literal_follows_the_metadata_type() {
+    let guid = "0a1b2c3d-0000-1111-2222-333344445555";
+    for (key, edm, want) in [
+        ("16306586587758593", Some("Edm.Int64"), "16306586587758593"),
+        ("-5", Some("Edm.Int32"), "-5"),
+        ("1.50", Some("Edm.Decimal"), "1.50"),
+        (guid, Some("Edm.Guid"), guid),
+        ("123", Some("Edm.String"), "'123'"),
+        ("123", None, "'123'"),
+        ("a'b", Some("org.example.KeyType"), "'a''b'"),
+    ] {
+        assert_eq!(key_literal(key, edm).unwrap(), want, "{key} {edm:?}");
+    }
+    for (key, edm) in [
+        ("K1", "Edm.Int64"),
+        ("", "Edm.Int64"),
+        ("1 or 1 eq 1", "Edm.Int64"),
+        ("inf", "Edm.Double"),
+        ("123", "Edm.Guid"),
+    ] {
+        assert!(key_literal(key, Some(edm)).is_err(), "{key} {edm}");
+    }
+}
+
+#[test]
+fn test_key_access_with_numeric_literal_is_not_quoted() {
+    let query = QueryBuilder::by_key_literal("EntityEvent", "123")
+        .select(&["ResourceName"])
+        .build()
+        .unwrap();
+    assert_eq!(
+        query.to_odata_string(),
+        "EntityEvent(123)?$select=ResourceName"
+    );
 }
 
 #[test]

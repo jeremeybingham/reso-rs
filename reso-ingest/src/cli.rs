@@ -1858,6 +1858,7 @@ pub(crate) async fn sync_server_with(
                         &client,
                         &name,
                         &DeleteTarget::new(resource, &plan.key)
+                            .with_key_type(plan.key_type.as_deref())
                             .with_filter(filter.as_deref())
                             .with_limits(server.deletes.limits(options.allow_mass_deletes))
                             .with_scratch_dir(&scratch),
@@ -2224,6 +2225,8 @@ fn make_writer(
 
 struct Plan {
     key: String,
+    /// The key's `$metadata` type
+    key_type: Option<String>,
 }
 
 /// The key to order ties by, when the resource can be synced incrementally: it has a single key,
@@ -2236,7 +2239,10 @@ fn plan_resource(server: &ServerConfig, metadata: &Metadata, resource: &str) -> 
     if !has_override(server, resource) {
         ty.property(TIMESTAMP_FIELD)?;
     }
-    Some(Plan { key: key.clone() })
+    Some(Plan {
+        key: key.clone(),
+        key_type: ty.property(key).map(|p| p.type_name.clone()),
+    })
 }
 
 /// Whether the configuration names the resource's timestamp field
